@@ -140,6 +140,27 @@ def _run_native_macos(audit: AuditLogger) -> list[DiagnosticCheck]:
     storage_chk = _check_macos_root_storage()
     if storage_chk is not None:
         checks.append(storage_chk)
+
+    apple_bench_tools = {
+        "xcodebuild": shutil.which("xcodebuild"),
+        "xcrun": shutil.which("xcrun"),
+        "cfgutil": shutil.which("cfgutil"),
+        "idevice_id": shutil.which("idevice_id"),
+    }
+    present_tools = [k for k, v in apple_bench_tools.items() if v]
+    checks.append(
+        DiagnosticCheck(
+            name="macos_apple_bench_tools",
+            category=CATEGORY,
+            check_type="software",
+            status=Severity.OK if "xcrun" in present_tools else Severity.WARN,
+            summary=f"Apple bench tools ready: {', '.join(present_tools) or 'none'}",
+            details={"tools": apple_bench_tools},
+            recommendation="Install Xcode + Apple Configurator 2 (`cfgutil`) for Apple Silicon DFU Revive and iOS 17/18+ CoreDevice triage."
+            if "xcrun" not in present_tools
+            else None,
+        )
+    )
     return checks
 
 

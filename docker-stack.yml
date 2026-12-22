@@ -1,0 +1,97 @@
+# LA Tech diagnosis stack — Docker Swarm deployment (over Tailscale 100.110.82.x).
+#
+# One-time manager init on work Linux bench node (100.110.82.91):
+#   docker swarm init --advertise-addr 100.110.82.91
+#   docker node update --label-add role=db --label-add bench=linux "$(hostname)"
+#
+# Build the app image locally (or push to your private registry):
+#   docker compose build app
+#
+# Deploy / update the stack (reads LA_TECH_PG_* and OLLAMA_* from shell / .env):
+#   set -a && source .env && set +a
+#   docker stack deploy -c docker-stack.yml la_tech
+#   docker stack services la_tech
+
+services:
+  pg:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: la_tech
+      POSTGRES_USER: ${LA_TECH_PG_USER:-latech}
+      POSTGRES_PASSWORD: ${LA_TECH_PG_PASSWORD:?set LA_TECH_PG_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pg17
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    ports:
+      - target: 5199
+        published: 5199
+        protocol: tcp
+        mode: host
+    command: ["postgres", "-p", "5199"]
+    networks:
+      - la_tech_net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.role == db
+      restart_policy:
+        condition: on-failure
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - target: 11434
+        published: 11434
+        protocol: tcp
+        mode: host
+    networks:
+      - la_tech_net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: on-failure
+
+  app:
+    image: la-tech-diagnosis:latest
+    environment:
+      LA_TECH_HOST: 0.0.0.0
+      LA_TECH_PORT: 9110
+      LA_TECH_LOGS_DIR: /data/logs
+      LA_TECH_PG_DSN: postgresql://${LA_TECH_PG_USER:-latech}:${LA_TECH_PG_PASSWORD}@pg:5199/la_tech
+      LA_TECH_AUTH_TOKEN: ${LA_TECH_AUTH_TOKEN:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-deepseek-v3.1:671b-cloud}
+      LA_TECH_AI_ENGINES: ${LA_TECH_AI_ENGINES:-ollama,claude,agy}
+    ports:
+      - target: 9110
+        published: 9110
+        protocol: tcp
+        mode: host
+    volumes:
+      - app_logs:/data/logs
+    networks:
+      - la_tech_net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.bench == linux
+      restart_policy:
+        condition: on-failure
+
+networks:
+  la_tech_net:
+    driver: overlay
+    encrypted: true
+
+volumes:
+  pg_data:
+  app_logs:
+  ollama_models:

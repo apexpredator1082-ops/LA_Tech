@@ -108,6 +108,34 @@ if [[ "${SKIP_DRIVERS}" == "false" ]] && command -v apt-get >/dev/null 2>&1; the
   else
     echo "[Step 1/8] Shop-bench hardware/USB diagnostic tools already installed."
   fi
+elif [[ "${SKIP_DRIVERS}" == "false" && "$(uname -s)" == "Darwin" ]]; then
+  echo ""
+  echo "[Step 1/8] macOS Apple Bench detected — checking Xcode, Apple Configurator, and Homebrew tools..."
+  if ! xcode-select -p >/dev/null 2>&1; then
+    echo "  Triggering Xcode Command Line Tools installer..."
+    xcode-select --install || true
+  else
+    echo "  [OK] Xcode CLI tools: $(xcode-select -p)"
+  fi
+  if command -v brew >/dev/null 2>&1; then
+    for pkg in libimobiledevice smartmontools mas; do
+      if ! brew list "${pkg}" >/dev/null 2>&1; then
+        echo "  Installing Homebrew package: ${pkg}..."
+        brew install "${pkg}" || true
+      fi
+    done
+    if [[ ! -d "/Applications/Xcode.app" ]]; then
+      echo "  [MacBook] Full Xcode not found in /Applications/Xcode.app."
+      echo "            Install via App Store or CLI (requires Apple ID sign-in in App Store):"
+      echo "              mas install 497799835   # Xcode"
+      echo "              mas install 1037126344  # Apple Configurator 2 (DFU Revive)"
+      echo "            Then run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer && sudo xcodebuild -license accept"
+    else
+      echo "  [OK] Full Xcode installed at /Applications/Xcode.app"
+    fi
+  else
+    echo "  [WARN] Homebrew not found — install from https://brew.sh then run: brew install libimobiledevice smartmontools mas"
+  fi
 fi
 
 # ---------------------------------------------------------------------------

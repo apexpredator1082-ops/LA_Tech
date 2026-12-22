@@ -169,6 +169,25 @@ def _inspect_ios_device(
     return checks
 
 
+def _check_xcode_devicectl(audit: AuditLogger) -> DiagnosticCheck | None:
+    """On macOS with Xcode 15+, run read-only `xcrun devicectl list devices` for iOS 17/18+ CoreDevice."""
+    xcrun_bin = shutil.which("xcrun")
+    if not xcrun_bin:
+        return None
+    ok, out, _, _ = _run_tool([xcrun_bin, "devicectl", "list", "devices"], audit, timeout=6)
+    if not ok or not out.strip():
+        return None
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return DiagnosticCheck(
+        name="apple_xcode_devicectl",
+        category=CATEGORY,
+        check_type="software",
+        status=Severity.OK,
+        summary=f"Xcode CoreDevice (`xcrun devicectl`) active ({max(0, len(lines) - 2)} line(s) reported).",
+        details={"output": lines[:20]},
+    )
+
+
 def run_apple_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     """Run rapid read-only iOS/Apple device checks (parallel per connected UDID)."""
     idevice_id_bin = shutil.which("idevice_id")
@@ -176,6 +195,8 @@ def run_apple_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     optional_tools = {
         "idevicecrashreport": shutil.which("idevicecrashreport"),
         "idevicediagnostics": shutil.which("idevicediagnostics"),
+        "xcrun": shutil.which("xcrun"),
+        "cfgutil": shutil.which("cfgutil"),
     }
 
     if not idevice_id_bin or not ideviceinfo_bin:
@@ -232,4 +253,7 @@ def run_apple_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     ]
     for udid in udids:
         checks.extend(_inspect_ios_device(ideviceinfo_bin, udid, optional_tools.get("idevicecrashreport"), audit))
+    xcode_chk = _check_xcode_devicectl(audit)
+    if xcode_chk is not None:
+        checks.append(xcode_chk)
     return checks
