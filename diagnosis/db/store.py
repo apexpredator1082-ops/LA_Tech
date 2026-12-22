@@ -205,50 +205,32 @@ class DiagnosisDB:
 _DB_CACHE: dict[Path, "DiagnosisDB"] = {}
 _DB_CACHE_LOCK = threading.Lock()
 _PG_DB: Any = None
-_PG_TRIED = False
 
 
-def _get_pg_db(dsn: str) -> "PostgresDB | None":
-    """Return a cached PostgresDB if the DSN is set and reachable, else None."""
-    global _PG_DB, _PG_TRIED
-    if _PG_DB is not None:
-        return _PG_DB
-    if _PG_TRIED:
-        return None
-    _PG_TRIED = True
-    try:
+def _get_pg_db(dsn: str) -> "PostgresDB":
+    """Return a cached PostgresDB. PostgresDB validates connectivity + schema
+    at construction, so an unreachable configured PostgreSQL raises loudly."""
+    global _PG_DB
+    if _PG_DB is None:
         from diagnosis.db.pg_store import PostgresDB
 
-        _PG_DB = PostgresDB(dsn)  # validates connectivity + schema up front
-        return _PG_DB
-    except Exception as exc:
-        import sys
-
-        print(
-            f"[la-tech] PostgreSQL store unavailable ({type(exc).__name__}: {exc}); "
-            "falling back to SQLite.",
-            file=sys.stderr,
-        )
-        return None
+        _PG_DB = PostgresDB(dsn)
+    return _PG_DB
 
 
 def get_db(logs_dir: Path | None = None) -> "DiagnosisDB | PostgresDB":
-    """Return the configured store: PostgreSQL when LA_TECH_PG_DSN is set and
-    reachable, otherwise the local SQLite store (one cached instance per path).
+    """Return the configured store: PostgreSQL when LA_TECH_PG_DSN is set,
+    SQLite only when it is not.
 
-    PostgreSQL wins when configured — the shop-designated DSN (port 5199) is the
-    bench's primary work-order database; SQLite remains the zero-config fallback.
+    No silent fallback: a configured PostgreSQL that is unreachable raises so
+    the bench fails loudly at startup instead of quietly losing work-order data
+    to the wrong backend.
     """
-    try:
-        from diagnosis.core.config import get_settings
+    from diagnosis.core.config import get_settings
 
-        dsn = get_settings().pg_dsn
-    except Exception:
-        dsn = ""
+    dsn = get_settings().pg_dsn
     if dsn:
-        pg = _get_pg_db(dsn)
-        if pg is not None:
-            return pg
+        return _get_pg_db(dsn)
     return _get_sqlite_db(logs_dir)
 
 

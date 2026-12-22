@@ -48,7 +48,7 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
    - Click **AI Summary** for the ensemble technician brief (Ollama + Claude + Gemini; engine failures are isolated, never blocking).
    - Click **Copy Tech Notes** to paste straight into the company pipeline (or preview **Pipeline Sync**).
    - Click **Pull Manuals** (or auto-suggested part chips) for step-by-step iFixit replacement guides, OEM manuals, and local PDFs in `diagnosis/manuals/`.
-   - Inspect the immutable JSONL trail via **View Audit Log** or print via **Print Intake Sheet**. Every run is also stored in the work-order database — **PostgreSQL on port 5199** when `LA_TECH_PG_DSN` is set in `.env` (primary), with local SQLite (`diagnosis/logs/la_tech.db`, perms `0600`) as automatic fallback — searchable via **Search Work Orders**.
+   - Inspect the immutable JSONL trail via **View Audit Log** or print via **Print Intake Sheet**. Every run is also stored in the work-order database — **PostgreSQL on port 5199** when `LA_TECH_PG_DSN` is set in `.env` (the store — unreachable pg fails loudly, no fallback), or local SQLite (`diagnosis/logs/la_tech.db`, perms `0600`) when the DSN is unset — searchable via **Search Work Orders**.
 
 ## CLI Quick Reference
 ```bash

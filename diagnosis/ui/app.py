@@ -30,7 +30,7 @@ from diagnosis.core.pipeline import (
     resolve_work_order_session,
 )
 from diagnosis.core.runner import run_triage
-from diagnosis.db.store import get_db
+from diagnosis.db import store as db_store
 from diagnosis.ui.servers import build_placeholder_router
 
 UI_DIR = REPO_ROOT / "ui"
@@ -198,13 +198,13 @@ def api_db_work_orders(
     limit: int = Query(30, ge=1, le=200),
 ) -> list[dict[str, object]]:
     """Search work orders and reported failure notes in the standalone SQLite database."""
-    return get_db(DEFAULT_LOGS_DIR).search_work_orders(query=q, status=status, platform=platform, limit=limit)
+    return db_store.get_db(DEFAULT_LOGS_DIR).search_work_orders(query=q, status=status, platform=platform, limit=limit)
 
 
 @app.get("/api/db/stats")
 def api_db_stats() -> dict[str, object]:
     """Return bench work-order and triage run totals from SQLite."""
-    return get_db(DEFAULT_LOGS_DIR).get_stats()
+    return db_store.get_db(DEFAULT_LOGS_DIR).get_stats()
 
 
 @app.get("/api/tickets/{ticket_id}/audit")
@@ -254,7 +254,7 @@ def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) 
             for entry in result.get("engines", []):
                 if entry.get("ok") and entry.get("summary"):
                     try:
-                        get_db(DEFAULT_LOGS_DIR).save_ai_brief(
+                        db_store.get_db(DEFAULT_LOGS_DIR).save_ai_brief(
                             report.work_order,
                             str(entry.get("engine", "ai")),
                             str(entry.get("model", "")),
@@ -271,7 +271,7 @@ def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) 
             out = synthesize_triage_ensemble(report, engines=[engine])["engines"][0]
         if out.get("summary"):
             try:
-                get_db(DEFAULT_LOGS_DIR).save_ai_brief(
+                db_store.get_db(DEFAULT_LOGS_DIR).save_ai_brief(
                     report.work_order,
                     str(out.get("engine", engine)),
                     str(out.get("model", "")),
