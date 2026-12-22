@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+diagnosis/logs/*.jsonl
+diagnosis/logs/*.json
+.venv/

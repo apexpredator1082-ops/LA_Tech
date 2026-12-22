@@ -1,0 +1,83 @@
+"""Append-only timestamped audit logging for LA Tech diagnostics."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from diagnosis.core.models import AuditEntry, TriageReport
+
+DEFAULT_LOGS_DIR = Path("/home/wolf/LA_Tech/diagnosis/logs")
+_SAFE_TICKET_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def sanitize_ticket_id(ticket_id: str) -> str:
+    """Normalize ticket_id into a safe filename stem."""
+    cleaned = _SAFE_TICKET_RE.sub("-", ticket_id.strip()).strip("-")
+    return cleaned or "intake-session"
+
+
+class AuditLogger:
+    """Append-only JSONL audit logger backed by fsync for durability."""
+
+    def __init__(self, ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> None:
+        self.ticket_id = sanitize_ticket_id(ticket_id)
+        self.logs_dir = Path(logs_dir)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.logs_dir / f"{self.ticket_id}.audit.jsonl"
+        self.report_path = self.logs_dir / f"{self.ticket_id}.report.json"
+
+    def record(self, entry: AuditEntry) -> None:
+        """Append a single audit entry and flush to disk."""
+        if entry.work_order is None:
+            entry.work_order = self.ticket_id
+        payload = entry.model_dump_json()
+        with open(self.log_path, "a", encoding="utf-8") as fh:
+            fh.write(payload + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def save_report(self, report: TriageReport) -> Path:
+        """Persist the latest intake report JSON snapshot."""
+        report.report_path = str(self.report_path)
+        self.report_path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        return self.report_path
+
+
+def list_recent_tickets(logs_dir: Path = DEFAULT_LOGS_DIR, limit: int = 20) -> list[dict[str, str]]:
+    """Return recent work-order report summaries ordered newest first."""
+    if not logs_dir.exists():
+        return []
+    reports = sorted(logs_dir.glob("*.report.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    results: list[dict[str, str]] = []
+    for path in reports[:limit]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            wo = data.get("work_order") or data.get("ticket_id", path.stem)
+            results.append(
+                {
+                    "work_order": wo,
+                    "ticket_id": data.get("ticket_id", wo),
+                    "overall_status": data.get("overall_status", "unknown"),
+                    "started_at": data.get("started_at", ""),
+                    "categories": ", ".join(data.get("categories", [])),
+                    "report_path": str(path),
+                }
+            )
+        except (OSError, json.JSONDecodeError):
+            continue
+    return results
+
+
+def read_audit_entries(ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> list[AuditEntry]:
+    """Read all recorded audit entries for a ticket."""
+    path = logs_dir / f"{sanitize_ticket_id(ticket_id)}.audit.jsonl"
+    if not path.exists():
+        return []
+    entries: list[AuditEntry] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            entries.append(AuditEntry.model_validate_json(line))
+    return entries
