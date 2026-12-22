@@ -111,6 +111,26 @@ class _DDGResultParser(HTMLParser):
         return ""
 
 
+def _search_ollama_web(query: str, api_key: str, max_results: int, timeout: float) -> list[dict[str, str]]:
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(
+            "https://ollama.com/api/web_search",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={"query": query, "max_results": max_results},
+        )
+        resp.raise_for_status()
+        raw = resp.json().get("results", [])
+    return [
+        {
+            "title": str(item.get("title") or "").strip(),
+            "url": str(item.get("url") or "").strip(),
+            "snippet": str(item.get("content") or item.get("snippet") or "").strip()[:260],
+        }
+        for item in raw[:max_results]
+        if item.get("url")
+    ]
+
+
 def _search_brave(query: str, api_key: str, max_results: int, timeout: float) -> list[dict[str, str]]:
     with httpx.Client(timeout=timeout) as client:
         resp = client.get(
@@ -147,28 +167,36 @@ def _search_ddg(query: str, max_results: int, timeout: float) -> list[dict[str, 
 def search_live_diagnostic_kb(
     query: str,
     max_results: int = 5,
-    timeout: float = 6.0,
+    timeout: float = 8.0,
 ) -> dict[str, Any]:
     """Run a read-only live web search for current OS/device diagnostic references."""
     fetched_at = utc_now_iso()
     if not query.strip():
         return {"query": "", "fetched_at_utc": fetched_at, "source": "skipped", "results": [], "error": None}
 
+    errors: list[str] = []
+
+    ollama_key = os.environ.get("OLLAMA_API_KEY", "").strip()
+    if ollama_key:
+        try:
+            hits = _search_ollama_web(query, ollama_key, max_results, timeout)
+            if hits:
+                return {"query": query, "fetched_at_utc": fetched_at, "source": "ollama_web_search", "results": hits, "error": None}
+        except Exception as exc:
+            errors.append(f"ollama=({type(exc).__name__}: {exc})")
+
     brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
     if brave_key:
         try:
             hits = _search_brave(query, brave_key, max_results, timeout)
-            return {"query": query, "fetched_at_utc": fetched_at, "source": "brave", "results": hits, "error": None}
+            if hits:
+                return {"query": query, "fetched_at_utc": fetched_at, "source": "brave", "results": hits, "error": None}
         except Exception as exc:
-            brave_err = f"{type(exc).__name__}: {exc}"
-    else:
-        brave_err = None
+            errors.append(f"brave=({type(exc).__name__}: {exc})")
 
     try:
         hits = _search_ddg(query, max_results, timeout)
-        return {"query": query, "fetched_at_utc": fetched_at, "source": "duckduckgo", "results": hits, "error": None}
+        return {"query": query, "fetched_at_utc": fetched_at, "source": "duckduckgo", "results": hits, "error": "; ".join(errors) or None}
     except Exception as exc:
-        err = f"{type(exc).__name__}: {exc}"
-        if brave_err:
-            err = f"brave=({brave_err}); ddg=({err})"
-        return {"query": query, "fetched_at_utc": fetched_at, "source": "offline", "results": [], "error": err}
+        errors.append(f"ddg=({type(exc).__name__}: {exc})")
+        return {"query": query, "fetched_at_utc": fetched_at, "source": "offline", "results": [], "error": "; ".join(errors)}

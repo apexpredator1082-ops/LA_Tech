@@ -91,44 +91,64 @@ app = FastAPI(
 )
 
 
+def _apply_security_headers(response, path: str) -> None:
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if path.startswith("/api") or path in {"/login", "/mcp"}:
+        response.headers.setdefault("Cache-Control", "no-store")
+
+
+def _is_authenticated_request(request: Request, cfg: AuthConfig, bearer: str) -> bool:
+    if _has_valid_bearer(request, bearer):
+        return True
+    session_cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+    return cfg.password_configured and verify_session_token(session_cookie, cfg)
+
+
 @app.middleware("http")
 async def auth_token_middleware(request: Request, call_next):
-    """Enforce username/password session cookie gate and/or bearer token auth.
+    """Fail-closed sign-in gate and bearer token auth.
 
-    - When LA_TECH_UI_PASSWORD is set, EVERY webpage and API route (except /login,
-      /api/auth/*, /api/health, and login assets) requires either a signed HttpOnly
-      session cookie or a valid LA_TECH_AUTH_TOKEN bearer token. Unauthenticated
-      browser requests redirect (302) to /login; API requests return 401.
-    - When only LA_TECH_AUTH_TOKEN is set, /api/* requires the bearer token.
-    - When neither is set (localhost dev), requests pass through.
+    - By default (unless LA_TECH_DISABLE_AUTH=1), EVERY webpage, static JS, /docs,
+      /openapi.json, /mcp, and /api/* route (except /login, /api/auth/*, /api/health,
+      and login page assets) requires a signed HttpOnly session cookie or a valid
+      LA_TECH_AUTH_TOKEN bearer token.
+    - Unauthenticated browser requests redirect (302) to /login; API/MCP requests return 401.
     """
     cfg = AUTH_CONFIG
     bearer = AUTH_TOKEN or cfg.bearer_token
-    if not cfg.login_enabled and not bearer:
-        return await call_next(request)
-
     path = request.url.path
-    if path in _PUBLIC_PATHS:
-        return await call_next(request)
+    authed = _is_authenticated_request(request, cfg, bearer)
+    request.state.authenticated = authed or cfg.disable_auth
 
-    if _has_valid_bearer(request, bearer):
-        return await call_next(request)
+    if cfg.disable_auth and not bearer:
+        resp = await call_next(request)
+        _apply_security_headers(resp, path)
+        return resp
 
-    session_cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
-    if cfg.login_enabled and verify_session_token(session_cookie, cfg):
-        return await call_next(request)
+    if path in _PUBLIC_PATHS or authed:
+        resp = await call_next(request)
+        _apply_security_headers(resp, path)
+        return resp
 
-    if not cfg.login_enabled and request.method in ("GET", "HEAD") and not path.startswith("/api") and path != "/mcp":
-        return await call_next(request)
+    if cfg.disable_auth and bearer and request.method in ("GET", "HEAD") and not path.startswith("/api") and path != "/mcp":
+        resp = await call_next(request)
+        _apply_security_headers(resp, path)
+        return resp
 
     if not path.startswith("/api") and path != "/mcp":
-        return RedirectResponse(url="/login", status_code=302)
+        resp = RedirectResponse(url="/login", status_code=302)
+        _apply_security_headers(resp, path)
+        return resp
 
-    return JSONResponse(
+    resp = JSONResponse(
         status_code=401,
         content={"detail": "Unauthorized: sign in at /login or pass a valid LA_TECH_AUTH_TOKEN."},
         headers={"WWW-Authenticate": "Bearer"},
     )
+    _apply_security_headers(resp, path)
+    return resp
 
 
 app.include_router(build_placeholder_router())
@@ -160,8 +180,10 @@ class TriageRequest(BaseModel):
 
 
 @app.get("/api/health")
-def api_health() -> dict[str, object]:
-    """Return service health, Ollama configuration readiness (never exposing keys), and CLI tool readiness."""
+def api_health(request: Request) -> dict[str, object]:
+    """Return minimal liveness unauthenticated; full tool/Ollama details once signed in."""
+    if not getattr(request.state, "authenticated", False):
+        return {"status": "ok", "mode": "read_only"}
     settings = get_settings()
     tools = {
         name: bool(shutil.which(name))
@@ -391,8 +413,13 @@ def login_page() -> HTMLResponse:
 def api_auth_login(req: LoginRequest, request: Request) -> JSONResponse:
     """Validate shop username/password and issue a signed HttpOnly session cookie."""
     cfg = AUTH_CONFIG
-    if not cfg.login_enabled:
+    if cfg.disable_auth:
         return JSONResponse(content={"ok": True, "user": cfg.ui_user, "auth_mode": "open"})
+    if not cfg.password_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Console locked (fail-closed): set LA_TECH_UI_PASSWORD in .env and restart the server.",
+        )
 
     ip = _client_ip(request)
     if LOGIN_LIMITER.is_blocked(ip):

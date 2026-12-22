@@ -26,22 +26,28 @@ class AuthConfig:
     ui_password: str
     bearer_token: str
     session_secret: bytes
+    disable_auth: bool = False
 
     @property
     def login_enabled(self) -> bool:
+        return not self.disable_auth
+
+    @property
+    def password_configured(self) -> bool:
         return bool(self.ui_password)
 
     @property
     def any_auth_enabled(self) -> bool:
-        return bool(self.ui_password or self.bearer_token)
+        return not self.disable_auth
 
 
 def load_auth_config() -> AuthConfig:
-    """Load UI login & bearer-token credentials from environment / .env."""
+    """Load UI login & bearer-token credentials from environment / .env (fail-closed by default)."""
     get_settings()
     ui_user = os.environ.get("LA_TECH_UI_USER", "latech").strip() or "latech"
     ui_password = os.environ.get("LA_TECH_UI_PASSWORD", "").strip()
     bearer_token = os.environ.get("LA_TECH_AUTH_TOKEN", "").strip()
+    disable_auth = os.environ.get("LA_TECH_DISABLE_AUTH", "").strip().lower() in {"1", "true", "yes"}
     explicit_secret = os.environ.get("LA_TECH_SESSION_SECRET", "").strip()
     if explicit_secret:
         secret = explicit_secret.encode("utf-8")
@@ -53,6 +59,7 @@ def load_auth_config() -> AuthConfig:
         ui_password=ui_password,
         bearer_token=bearer_token,
         session_secret=secret,
+        disable_auth=disable_auth,
     )
 
 

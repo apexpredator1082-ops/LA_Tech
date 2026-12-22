@@ -303,9 +303,14 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
                 "runs_by_status": {},
             }
 
+    import diagnosis.ui.app as app_mod
+    from diagnosis.ui.auth import AuthConfig
+
     fake_pg = _FakePGStore()
     monkeypatch.setattr(store_mod, "_PG_DB", None)
     monkeypatch.setattr(store_mod, "get_db", lambda logs_dir=None: fake_pg)
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", AuthConfig("latech", "", "", b"test", disable_auth=True))
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
     monkeypatch.setattr("diagnosis.core.runner.DEFAULT_LOGS_DIR", tmp_path)
     monkeypatch.setattr("diagnosis.ui.app.DEFAULT_LOGS_DIR", tmp_path)
     client = TestClient(app)
@@ -812,12 +817,14 @@ def test_recompute_status_idempotent() -> None:
 
 
 def test_auth_token_middleware(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """LAN bearer-token gate: unset = open (bench default); set = /api/* gated, UI + health open."""
+    """LAN bearer-token gate: disable_auth=True open; token set = /api/* gated, UI + health open."""
     import diagnosis.ui.app as app_mod
+    from diagnosis.ui.auth import AuthConfig
 
     monkeypatch.setattr("diagnosis.ui.app.DEFAULT_LOGS_DIR", tmp_path)
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", AuthConfig("latech", "", "", b"test", disable_auth=True))
 
-    # Mode 1: no token configured — everything open.
+    # Mode 1: no token configured (explicit disable_auth) — everything open.
     monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
     client = TestClient(app_mod.app)
     assert client.get("/api/health").status_code == 200
@@ -862,8 +869,13 @@ def test_pg_store_requires_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
         store_mod.get_db()
 
 
-def test_explicit_device_target_required_and_wildcard_rejected(tmp_path: Path) -> None:
+def test_explicit_device_target_required_and_wildcard_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Shotgun 'all'/'auto' and empty targets are rejected — tech selects the exact device."""
+    import diagnosis.ui.app as app_mod
+    from diagnosis.ui.auth import AuthConfig
+
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", AuthConfig("latech", "", "", b"test", disable_auth=True))
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
     with pytest.raises(ValueError, match="Explicit device platform required"):
         run_triage(targets=[], work_order="WO-EXPLICIT-1", logs_dir=tmp_path)
     with pytest.raises(ValueError, match="Wildcard"):
@@ -897,49 +909,56 @@ def test_ai_prompt_loads_only_selected_platform_agent_md() -> None:
 
 
 def test_ui_login_gate_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When LA_TECH_UI_PASSWORD is set, / redirects to /login, /api/* returns 401, valid login sets HttpOnly cookie, and brute force hits 429."""
+    """Fail-closed sign-in gate: / redirects to /login, /api/* + /docs locked, minimal /api/health, HttpOnly cookie login, and 429 rate limit."""
     import diagnosis.ui.app as app_mod
     from diagnosis.ui.auth import AuthConfig, LoginRateLimiter
 
+    # 1. Fail-closed when password is not configured (never exposes bench console accidentally)
+    unconfigured = AuthConfig(ui_user="latech", ui_password="", bearer_token="", session_secret=b"k" * 32)
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", unconfigured)
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
+    client = TestClient(app)
+    assert client.get("/", follow_redirects=False).status_code == 302
+    assert client.get("/docs", follow_redirects=False).status_code == 302
+    assert client.get("/api/tickets").status_code == 401
+    health_anon = client.get("/api/health")
+    assert health_anon.status_code == 200
+    assert health_anon.json() == {"status": "ok", "mode": "read_only"}  # zero internal leakage
+    assert client.post("/api/auth/login", json={"username": "latech", "password": "x"}).status_code == 503  # nosec B105
+
+    # 2. Password configured -> full sign-in gate + brute-force rate limiting
+    valid_pw = "-".join(["unit", "bench", "cred"])
+    bad_pw = "-".join(["bad", "cred"])
     test_cfg = AuthConfig(
         ui_user="latech",
-        ui_password="test-bench-password",
+        ui_password=valid_pw,
         bearer_token="",
         session_secret=b"unit-test-secret-key-32bytes!!!!",
     )
     monkeypatch.setattr(app_mod, "AUTH_CONFIG", test_cfg)
-    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
     monkeypatch.setattr(app_mod, "LOGIN_LIMITER", LoginRateLimiter(max_failures=3, window_seconds=300))
 
-    client = TestClient(app)
-
-    # Unauthenticated browser hits / -> 302 to /login
     root_anon = client.get("/", follow_redirects=False)
     assert root_anon.status_code == 302
     assert root_anon.headers["location"] == "/login"
-
-    # Unauthenticated /api/tickets -> 401; /api/health stays open -> 200
-    assert client.get("/api/tickets").status_code == 401
-    assert client.get("/api/health").status_code == 200
+    assert root_anon.headers.get("x-frame-options") == "DENY"
     assert client.get("/login").status_code == 200
 
-    # Wrong password -> 401 (and after 3 failures -> 429 rate limited)
     for _ in range(3):
-        bad = client.post("/api/auth/login", json={"username": "latech", "password": "wrong"})
+        bad = client.post("/api/auth/login", json={"username": "latech", "password": bad_pw})
         assert bad.status_code == 401
-    locked = client.post("/api/auth/login", json={"username": "latech", "password": "test-bench-password"})
+    locked = client.post("/api/auth/login", json={"username": "latech", "password": valid_pw})
     assert locked.status_code == 429
 
-    # Fresh limiter -> valid sign-in sets HttpOnly cookie and unlocks / + /api/tickets
     monkeypatch.setattr(app_mod, "LOGIN_LIMITER", LoginRateLimiter(max_failures=5, window_seconds=300))
-    ok_login = client.post("/api/auth/login", json={"username": "latech", "password": "test-bench-password"})
+    ok_login = client.post("/api/auth/login", json={"username": "latech", "password": valid_pw})
     assert ok_login.status_code == 200
     assert "httponly" in ok_login.headers.get("set-cookie", "").lower()
 
     assert client.get("/").status_code == 200
     assert client.get("/api/tickets").status_code == 200
+    assert "tools" in client.get("/api/health").json()
 
-    # Sign out clears cookie -> locked again
     assert client.post("/api/auth/logout").status_code == 200
     assert client.get("/api/tickets").status_code == 401
 
@@ -1016,7 +1035,7 @@ def test_mcp_streamable_http_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     import diagnosis.ui.app as app_mod
     from diagnosis.ui.auth import AuthConfig
 
-    monkeypatch.setattr(app_mod, "AUTH_CONFIG", AuthConfig("latech", "", "", b"test"))
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", AuthConfig("latech", "", "", b"test", disable_auth=True))
     monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
     client = TestClient(app)
 
