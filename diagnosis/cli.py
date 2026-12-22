@@ -41,10 +41,10 @@ STATUS_STYLE: dict[Severity, str] = {
 @app.command()
 def triage(
     target: str = typer.Option(
-        "all",
+        ...,
         "--target",
         "-t",
-        help="Target domain: all, ios/apple, macos, android, samsung, pc, ps5, switch, quest, steam, xbox, data_recovery (comma-separated allowed).",
+        help="Explicit device platform: ios/apple, macos, android, samsung, pc, ps5, ps4, switch, quest, steam, xbox, data_recovery (comma-separated allowed).",
     ),
     work_order: Optional[str] = typer.Option(None, "--work-order", "-w", help="Work order number (required before diagnosis)."),
     qr: Optional[str] = typer.Option(None, "--qr", "-q", help="Raw QR code scan payload containing work order."),

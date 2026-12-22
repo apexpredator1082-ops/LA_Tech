@@ -7,10 +7,13 @@ import os
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from diagnosis.core.audit import DEFAULT_LOGS_DIR
 from diagnosis.core.models import TriageReport, utc_now_iso
+
+if TYPE_CHECKING:
+    from diagnosis.db.pg_store import PostgresDB
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 
@@ -151,22 +154,12 @@ class DiagnosisDB:
         limit: int = 30,
     ) -> list[dict[str, Any]]:
         """Query latest triage run per work order with optional text/status/platform filters."""
-        clauses: list[str] = []
-        params: list[Any] = []
         q = query.strip()
-        if q:
-            like = f"%{q}%"
-            clauses.append("(r.work_order LIKE ? OR r.symptom_note LIKE ? OR r.categories LIKE ? OR r.connection_type LIKE ?)")
-            params.extend([like, like, like, like])
-        if status and status.strip().lower() != "all":
-            clauses.append("r.overall_status = ?")
-            params.append(status.strip().lower())
-        if platform and platform.strip().lower() != "all":
-            clauses.append("r.categories LIKE ?")
-            params.append(f"%{platform.strip().lower()}%")
+        like_q = f"%{q}%" if q else None
+        status_val = status.strip().lower() if status and status.strip().lower() != "all" else None
+        platform_like = f"%{platform.strip().lower()}%" if platform and platform.strip().lower() != "all" else None
 
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"""
+        sql = """
             SELECT r.work_order, r.ticket_id, r.categories, r.diagnosis_scope, r.connection_type,
                    r.ai_choice, r.symptom_note, r.overall_status, r.estimated_time_to_fix,
                    r.duration_ms, r.started_at, r.finished_at
@@ -176,11 +169,24 @@ class DiagnosisDB:
                 FROM triage_runs
                 GROUP BY work_order
             ) latest ON latest.max_id = r.id
-            {where_sql}
+            WHERE (? IS NULL OR r.work_order LIKE ? OR r.symptom_note LIKE ? OR r.categories LIKE ? OR r.connection_type LIKE ?)
+              AND (? IS NULL OR r.overall_status = ?)
+              AND (? IS NULL OR r.categories LIKE ?)
             ORDER BY r.id DESC
             LIMIT ?
         """
-        params.append(limit)
+        params: list[Any] = [
+            like_q,
+            like_q,
+            like_q,
+            like_q,
+            like_q,
+            status_val,
+            status_val,
+            platform_like,
+            platform_like,
+            limit,
+        ]
         with self._lock, self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [dict(row) for row in rows]

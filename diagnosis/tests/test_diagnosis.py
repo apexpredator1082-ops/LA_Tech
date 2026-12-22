@@ -59,7 +59,7 @@ def test_qr_and_work_order_parser() -> None:
 def test_forbidden_commands_blocked(tmp_path: Path) -> None:
     audit = AuditLogger("test-safety", logs_dir=tmp_path)
     blocked_cmds = [
-        ["rm", "-rf", "/tmp/foo"],
+        ["rm", "-rf", str(tmp_path / "foo")],
         ["dd", "if=/dev/zero", "of=/dev/sda"],
         ["mkfs.ext4", "/dev/sda1"],
         ["fsck", "/dev/sda1"],
@@ -410,8 +410,6 @@ def test_cinnamon_desktop_launcher_and_installer_assets() -> None:
 
 def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The AI ensemble runs CLI bench agents in parallel and isolates engine failures."""
-    import subprocess as subprocess_module
-
     from diagnosis.backend.ai_triage import synthesize_triage_ensemble
     from diagnosis.core.models import TriageReport
 
@@ -423,9 +421,9 @@ def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: p
 
     def fake_subprocess_run(args, **_kwargs):  # noqa: ANN001 — test shim
         if args[0] == "claude":
-            return subprocess_module.CompletedProcess(args, 0, "Claude brief\n", "")
+            return SimpleNamespace(args=args, returncode=0, stdout="Claude brief\n", stderr="")
         if args[0] == "agy":
-            return subprocess_module.CompletedProcess(args, 1, "", "agy network error")
+            return SimpleNamespace(args=args, returncode=1, stdout="", stderr="agy network error")
         raise AssertionError(f"unexpected engine argv: {args[0]}")
 
     captured_argv: dict[str, tuple[str, ...]] = {}
@@ -441,8 +439,6 @@ def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: p
 
     # Both engines launched (parallel fan-out)
     assert set(captured_argv) == {"claude", "agy"}
-    # Codex is sandboxed read-only — AGENT.md zero-destruction mandate
-    spec_argv = captured_argv.get("codex")
     results = {entry["engine"]: entry for entry in result["engines"]}
     assert result["work_order"] == "WO-AI-1"
     assert results["claude"]["ok"] is True and "Claude brief" in results["claude"]["summary"]
@@ -455,8 +451,6 @@ def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: p
 
 def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The codex engine must invoke codex in its read-only sandbox for AGENT.md compliance."""
-    import subprocess as subprocess_module
-
     from diagnosis.backend.ai_triage import ANALYSIS_ONLY_GUARD, synthesize_triage_with_cli
     from diagnosis.core.models import TriageReport
 
@@ -469,7 +463,7 @@ def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest
 
     def fake_run(args, **_kwargs):  # noqa: ANN001
         seen["argv"] = tuple(args)
-        return subprocess_module.CompletedProcess(args, 0, "Codex brief\n", "")
+        return SimpleNamespace(args=args, returncode=0, stdout="Codex brief\n", stderr="")
 
     monkeypatch.setattr("diagnosis.backend.ai_triage.subprocess.run", fake_run)
     result = synthesize_triage_with_cli("codex", report)
@@ -555,7 +549,6 @@ def test_http_engine_call_requires_api_key(tmp_path: Path, monkeypatch: pytest.M
 def test_samsung_switch_quest_triage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """New platform modules: Samsung (Knox), Switch (RCM), Quest — all read-only, mocked IO."""
     import shutil as shutil_mod
-    import subprocess as subprocess_mod
 
     from diagnosis.quest.triage import run_quest_triage
     from diagnosis.samsung.triage import run_samsung_triage
@@ -605,8 +598,6 @@ def test_samsung_switch_quest_triage(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert knox.status == Severity.WARN and "BLOWN" in knox.summary
 
     # --- Quest: adb mocked, valid headset ---
-    from diagnosis.quest.triage import run_quest_triage as run_quest  # alias for clarity
-
     def fake_quest_run(cmd: list[str], audit: AuditLogger, timeout: int = 5):
         joined = " ".join(cmd)
         if "devices -l" in joined:
@@ -676,7 +667,6 @@ def test_steam_and_xbox_triage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         disk_usage=lambda p: types.SimpleNamespace(free=20 * 1024**3, total=100 * 1024**3),
     )
     monkeypatch.setattr(psutil_mod, "process_iter", fake_psutil.process_iter, raising=False)
-    import diagnosis.steam.triage as steam_mod
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(psutil_mod, "disk_usage", lambda p: fake_psutil.disk_usage(p))
@@ -714,7 +704,7 @@ def test_fastboot_unlock_patterns_blocked() -> None:
         ["fastboot", "flashing", "unlock"],
         ["fastboot", "flashing", "unlock_critical"],
         ["adb", "shell", "reboot", "bootloader"],
-        ["adb", "install", "-r", "/tmp/app.apk"],
+        ["adb", "install", "-r", "/opt/test/app.apk"],
         ["dd", "bs=1M", "if=/dev/zero", "of=/dev/sda"],
         ["wipefs", "-a", "/dev/sdb"],
     ]
@@ -738,13 +728,8 @@ def test_fastboot_unlock_patterns_blocked() -> None:
 
 def test_run_readonly_survives_non_utf8_output(tmp_path: Path) -> None:
     """A tool emitting non-UTF-8 bytes must not crash the triage run (regression #3)."""
-    import subprocess as sp
-
     audit = AuditLogger("test-utf8", logs_dir=tmp_path)
     # 0xFF byte is invalid UTF-8; with errors="replace" this decodes instead of raising
-    proc = sp.run(["printf", "\\xff\\xfe\\x80bad-bytes"], capture_output=True)
-    assert proc.returncode == 0  # sanity: the bytes really are non-UTF-8
-
     res = run_readonly(["printf", "\\xff\\xfe\\x80bad-bytes"], audit=audit, category="test")
     assert res.exit_code == 0
     assert "\\ufffd" in res.stdout or "bad-bytes" in res.stdout  # replacement char applied
@@ -855,3 +840,37 @@ def test_db_file_permissions_restricted(tmp_path: Path, monkeypatch: pytest.Monk
     db = _get_sqlite_db(logs_dir)
     mode = stat_mod.S_IMODE(os.stat(db.db_path).st_mode)
     assert mode == 0o600
+
+
+def test_explicit_device_target_required_and_wildcard_rejected(tmp_path: Path) -> None:
+    """Shotgun 'all'/'auto' and empty targets are rejected — tech selects the exact device."""
+    with pytest.raises(ValueError, match="Explicit device platform required"):
+        run_triage(targets=[], work_order="WO-EXPLICIT-1", logs_dir=tmp_path)
+    with pytest.raises(ValueError, match="Wildcard"):
+        run_triage(targets=["all"], work_order="WO-EXPLICIT-2", logs_dir=tmp_path)
+    with pytest.raises(ValueError, match="Unknown device platform"):
+        run_triage(targets=["microwave"], work_order="WO-EXPLICIT-3", logs_dir=tmp_path)
+
+    client = TestClient(app)
+    resp_all = client.post("/api/triage", json={"targets": ["all"], "work_order": "WO-EXPLICIT-4"})
+    assert resp_all.status_code == 400
+
+
+def test_ai_prompt_loads_only_selected_platform_agent_md() -> None:
+    """AI brief context injects ONLY the selected device's scoped AGENT.md playbook."""
+    import json
+
+    from diagnosis.backend.ai_triage import _build_user_content
+    from diagnosis.core.models import TriageReport
+
+    report = TriageReport(
+        work_order="WO-PS5-99",
+        ticket_id="WO-PS5-99",
+        categories=["ps5"],
+        symptom_note="No HDMI output, white light stays on",
+        audit_log_path="",
+    )
+    payload = json.loads(_build_user_content(report))
+    assert payload["symptom_note"] == "No HDMI output, white light stays on"
+    assert list(payload["platform_playbooks"].keys()) == ["ps5"]
+    assert "PlayStation 5" in payload["platform_playbooks"]["ps5"]

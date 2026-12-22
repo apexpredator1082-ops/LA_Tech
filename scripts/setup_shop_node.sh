@@ -68,9 +68,11 @@ declare -A PKG_MAP=(
   [lsusb]="usbutils"
   [smartctl]="smartmontools"
   [ddrescue]="gddrescue"
+  [dmidecode]="dmidecode"
+  [screen]="screen"
 )
 MISSING_PKGS=()
-for bin_name in idevice_id adb fastboot lsusb smartctl ddrescue; do
+for bin_name in idevice_id adb fastboot lsusb smartctl ddrescue dmidecode screen; do
   if command -v "${bin_name}" >/dev/null 2>&1; then
     echo "  [OK]      ${bin_name} -> $(command -v "${bin_name}")"
   else

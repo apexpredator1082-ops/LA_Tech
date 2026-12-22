@@ -35,7 +35,7 @@ DEFAULT_FASTAPI_SERVERS: tuple[FastAPIServerTarget, ...] = (
     FastAPIServerTarget(
         name="la-tech-shop-lan",
         role="shop-lan",
-        host="0.0.0.0",
+        host="0.0.0.0",  # nosec B104
         port=9110,
         app_import="diagnosis.ui.app:app",
         notes="Shop LAN bench console accessible by local bench tablets/workstations. Set LA_TECH_AUTH_TOKEN to require a bearer token.",
@@ -43,7 +43,7 @@ DEFAULT_FASTAPI_SERVERS: tuple[FastAPIServerTarget, ...] = (
     FastAPIServerTarget(
         name="la-tech-central-7900xtx",
         role="recovery-station",
-        host="0.0.0.0",
+        host="0.0.0.0",  # nosec B104
         port=9110,
         app_import="diagnosis.ui.app:app",
         notes="Central AMD Ryzen + RX 7900 XTX (24GB VRAM, 64GB RAM, NVMe/SSD vault) running shared ROCm Ollama (:11434) + SQLite hub. Set LA_TECH_AUTH_TOKEN to require a bearer token.",

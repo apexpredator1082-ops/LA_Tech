@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import glob
-
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
 from diagnosis.switch.triage import _sysfs_usb_devices

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
-import secrets
 import shutil
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -95,9 +97,9 @@ class WorkOrderResolveRequest(BaseModel):
 
 
 class TriageRequest(BaseModel):
-    """Payload to trigger a read-only triage run from the Web UI."""
+    """Payload to trigger a targeted read-only triage run from the Web UI."""
 
-    targets: list[str] = Field(default_factory=lambda: ["all"])
+    targets: list[str] = Field(..., min_length=1, description="Explicit device platform(s) selected by the tech.")
     work_order: Optional[str] = None
     qr_payload: Optional[str] = None
     ticket_id: Optional[str] = None
@@ -170,18 +172,21 @@ def api_triage(req: TriageRequest) -> TriageReport:
     wo = (req.qr_payload or req.work_order or req.ticket_id or "").strip()
     if not wo:
         raise HTTPException(status_code=400, detail="Work order number or QR code scan is required before running diagnosis.")
-    return run_triage(
-        targets=req.targets,
-        work_order=req.work_order or req.ticket_id,
-        qr_payload=req.qr_payload,
-        source_path=req.source_path or None,
-        dest_path=req.dest_path or None,
-        expected_id=req.expected_id or None,
-        diagnosis_scope=req.diagnosis_scope if req.diagnosis_scope in ("both", "hardware", "software") else "both",
-        connection_type=req.connection_type,
-        ai_choice=req.ai_choice,
-        symptom_note=req.symptom_note,
-    )
+    try:
+        return run_triage(
+            targets=req.targets,
+            work_order=req.work_order or req.ticket_id,
+            qr_payload=req.qr_payload,
+            source_path=req.source_path or None,
+            dest_path=req.dest_path or None,
+            expected_id=req.expected_id or None,
+            diagnosis_scope=req.diagnosis_scope if req.diagnosis_scope in ("both", "hardware", "software") else "both",
+            connection_type=req.connection_type,
+            ai_choice=req.ai_choice,
+            symptom_note=req.symptom_note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/tickets")
@@ -262,7 +267,7 @@ def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) 
                             int(entry.get("elapsed_ms", 0)),
                         )
                     except Exception:
-                        pass
+                        logger.debug("Failed to persist AI brief for %s", report.work_order, exc_info=True)
             return result
         engine = requested[0].strip().lower()
         if engine == "ollama":
@@ -279,7 +284,7 @@ def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) 
                     int(out.get("elapsed_ms", 0)),
                 )
             except Exception:
-                pass
+                logger.debug("Failed to persist AI brief for %s", report.work_order, exc_info=True)
         return out
     except Exception as exc:
         raise HTTPException(

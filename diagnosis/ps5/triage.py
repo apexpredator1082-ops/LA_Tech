@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import glob
 import shutil
-import subprocess
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
-from diagnosis.core.safety import run_readonly
+from diagnosis.core.safety import CommandTimeoutError, run_readonly
 
 CATEGORY = "ps5"
 
@@ -53,7 +52,7 @@ def run_ps5_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                     for sig, label in UART_BRIDGE_SIGNATURES:
                         if sig in low:
                             detected_bridges.append({"adapter": label, "raw": line.strip()})
-        except (subprocess.TimeoutExpired, OSError):
+        except (CommandTimeoutError, OSError):
             pass
 
     if serial_ports or detected_bridges:

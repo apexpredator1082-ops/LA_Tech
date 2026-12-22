@@ -208,7 +208,7 @@ footer {
   font-size: 0.78rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
 }
 @media print {
-  header, aside, #step1Card, #manualsCard, .action-bar, .filter-pills, footer { display: none !important; }
+  body header, body aside, body #step1Card, body #manualsCard, body .action-bar, body .filter-pills, body footer { display: none; }
   .layout { display: block; padding: 0; }
   .card { box-shadow: none; border: none; padding: 0; }
 }

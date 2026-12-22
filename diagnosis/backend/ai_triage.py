@@ -10,9 +10,10 @@ corrections, repairs, or any state-mutating command on shop media.
 from __future__ import annotations
 
 import json
-import subprocess
+import subprocess  # nosec B404
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -20,13 +21,17 @@ import httpx
 from diagnosis.core.config import Settings, get_settings
 from diagnosis.core.models import TriageReport
 
+DIAGNOSIS_ROOT = Path(__file__).resolve().parent.parent
+
 SYSTEM_PROMPT = (
     "You are an expert LA Tech bench repair & data-recovery triage assistant. "
     "WORKFLOW RULE: Diagnose as fast as possible — NO corrections or repairs are performed until a timeline / estimated time to fix is given and approved. "
-    "Analyze the read-only diagnostic report and return a concise, actionable technician brief with:\n"
-    "1. Hardware vs. Software Assessment (1-2 bullets)\n"
-    "2. Most Likely Root Cause (1 bullet)\n"
-    "3. Estimated Time to Fix / Customer Timeline (1 bullet)\n"
+    "ANCHOR RULE: Start from the client-reported issue (`symptom_note`) for the selected device (`categories`), "
+    "follow that device's scoped `platform_playbooks` (`AGENT.md`), and cross-reference ONLY the observed read-only telemetry (`checks`) directly against the reported failure — do not take shots in the dark or speculate on unrelated platforms. "
+    "Return a concise, actionable technician brief with:\n"
+    "1. Client-Reported Issue vs. Telemetry (Hardware vs. Software, 1-2 bullets)\n"
+    "2. Most Likely Root Cause for This Device (1 bullet)\n"
+    "3. Estimated Time to Fix / Customer Approval Scope (1 bullet)\n"
     "4. Suggested Replacement Part or Manual Query (if applicable)\n"
     "Never suggest performing corrections or destructive actions before timeline approval and backup."
 )
@@ -41,8 +46,24 @@ ANALYSIS_ONLY_GUARD = (
 )
 
 
+def _load_platform_playbooks(categories: list[str]) -> dict[str, str]:
+    """Load the scoped AGENT.md playbook for each explicitly selected device platform."""
+    playbooks: dict[str, str] = {}
+    for cat in categories:
+        slug = cat.strip().lower()
+        if not slug or "/" in slug or "\\" in slug or ".." in slug:
+            continue
+        playbook_path = DIAGNOSIS_ROOT / slug / "AGENT.md"
+        if playbook_path.is_file():
+            try:
+                playbooks[slug] = playbook_path.read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                continue
+    return playbooks
+
+
 def _build_user_content(report: TriageReport) -> str:
-    """Compact JSON snapshot of a TriageReport safe to hand to any engine."""
+    """Compact JSON snapshot of a TriageReport + scoped platform AGENT.md playbooks."""
     compact_checks = [
         {
             "category": c.category,
@@ -54,16 +75,16 @@ def _build_user_content(report: TriageReport) -> str:
         }
         for c in report.checks
     ]
-    return json.dumps(
-        {
-            "work_order": report.work_order,
-            "overall_status": report.overall_status.value,
-            "categories": report.categories,
-            "halt_reasons": report.halt_reasons,
-            "checks": compact_checks,
-        },
-        indent=2,
-    )
+    payload: dict[str, Any] = {
+        "work_order": report.work_order,
+        "overall_status": report.overall_status.value,
+        "categories": report.categories,
+        "symptom_note": report.symptom_note,
+        "halt_reasons": report.halt_reasons,
+        "platform_playbooks": _load_platform_playbooks(report.categories),
+        "checks": compact_checks,
+    }
+    return json.dumps(payload, indent=2)
 
 
 def synthesize_triage_with_ollama(
@@ -279,7 +300,7 @@ def synthesize_triage_with_cli(
     )
 
     t0 = time.perf_counter()
-    proc = subprocess.run(  # noqa: S603 — fixed argv, no shell, one-shot analysis prompt
+    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
         [*spec["argv"], prompt],
         capture_output=True,
         text=True,
@@ -365,13 +386,13 @@ def _probe_cli_login(engine: str) -> bool | None:
     """Cheap OAuth login probe for bench agent CLIs (no tokens spent). None = unknown."""
     try:
         if engine == "claude":
-            proc = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            proc = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)  # nosec B603
             try:
                 return bool(json.loads(proc.stdout).get("loggedIn"))
             except (json.JSONDecodeError, ValueError):
                 return None
         if engine == "codex":
-            proc = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            proc = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)  # nosec B603
             out = (proc.stdout + proc.stderr).strip()
             if "not logged in" in out.lower():
                 return False

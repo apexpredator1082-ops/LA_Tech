@@ -1,4 +1,6 @@
-# LA Tech // PS5Guys — Rapid Hardware & Software Diagnosis Console
+# LA Tech // PS5Guys — Automated Bench Diagnosis Console (PoC)
+
+> **Why this exists:** Diagnosis is the shop's #1 bottleneck. Shops don't get paid for diagnosis — every minute a skilled repair tech is pulled off a billable repair to triage a device, and every hour waiting on customer approval, cuts directly into margin. This console is the **Proof of Concept (PoC)** for automating intake-to-diagnosis and paving the way for a **dedicated shop AI diagnosis server** — turning device plug-in into an instant, repeatable read-only hardware/software triage, AI technician brief, and copy-ready customer approval scope without pulling repair techs off the bench.
 
 Standalone, strictly **read-only** bench intake & diagnostic console for **iOS (iPhone/iPad), macOS, Android, Samsung (Galaxy/Knox), PC, PS4, PS5, Nintendo Switch, Oculus/Meta Quest VR, Steam Deck, Xbox, and Data Recovery** — governed by [AGENT.md](AGENT.md) and scoped `AGENT.md` playbooks in every subdirectory.
 
@@ -8,11 +10,20 @@ Standalone, strictly **read-only** bench intake & diagnostic console for **iOS (
 
 ```bash
 git clone https://github.com/apexpredator1082-ops/LA_Tech.git
-cd LA_TECH
+cd LA_Tech
 ./install.sh
 ```
 
-`./install.sh` creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, runs `pytest`, and installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
+`./install.sh` is a full HITL-compliant shop-node bootstrap (prompts before any `sudo` step, or pass `--yes-sudo` to explicitly authorize):
+1. Installs all read-only bench hardware/USB diagnostic tools (`usbutils`, `libimobiledevice-utils`, `usbmuxd`, `android-tools-adb`, `android-tools-fastboot`, `smartmontools`, `gddrescue`, `dmidecode`, `screen`) and enables `usbmuxd`.
+2. Installs **Docker Engine + Docker Compose plugin** and **Docker Desktop for Linux** (for MCP Toolkit / MCP services).
+3. Installs **Tailscale** and joins the work node to your tailnet via `scripts/tsnet_connect.sh --join` when `TAILSCALE_AUTH_KEY` is set in `.env`.
+4. Creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, generates a strong `LA_TECH_PG_PASSWORD` in `.env`, and runs offline `pytest`.
+5. Syncs the **Wolf Logic + Codacy MCP servers** (`alexandria`, `alexandria-embed`, `wolf-bot`, `wolf-hunt`, `wolf-whop`, `codacy`) into Antigravity & VS Code user configs via `scripts/sync_mcp_configs.py` using `WOLF_MCP_BEARER_TOKEN` and `CODACY_ACCOUNT_TOKEN` from `.env` (zero secrets in git).
+6. Starts the **Docker Compose** backend (`pg` on `:5199` + `ollama` on `:11434`; pass `--full-compose` to run `app` in Docker too — default keeps the bench UI native on `:9110` for zero-friction hot-plug USB/iOS/UART).
+7. Installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
+
+Useful flags: `./install.sh --yes-sudo`, `--skip-docker`, `--skip-desktop`, `--skip-drivers`, `--skip-tailscale`, `--full-compose`, `--lan`, `--render-systemd`.
 
 Then edit `.env` (gitignored) to add your AI keys (`OLLAMA_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` — or point `OLLAMA_BASE_URL` to a local Ollama instance), and **double-click `LA Tech Bench Diagnosis`** on your desktop — or launch from terminal:
 
@@ -42,7 +53,7 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
 
 ## Bench Workflow
 1. **Lock Work Order #:** Type a Work Order # or scan a QR/barcode (plain `1042`, `WO-1042`, JSON QR, URL QR, or `WO:1042`), add the **Reported Issue**, pick **Hardware/Software focus**, **connection type**, and **AI engine**, then press `Enter`.
-2. **Run Parallel Hardware & Software Scan:** Click **Full Bench Scan** or a specific platform (**iOS**, **macOS**, **Android**, **Samsung**, **PC**, **PS5**, **PS4**, **Xbox**, **Switch**, **Steam Deck**, **Quest VR**, **Data Recovery**).
+2. **Select the Exact Device Platform:** Click the exact platform on the bench (**iOS**, **macOS**, **Android**, **Samsung**, **PC**, **PS5**, **PS4**, **Xbox**, **Switch**, **Steam Deck**, **Quest VR**, or **Data Recovery**) — one focused session per device, no shotgun "scan all" noise, and the AI automatically loads that platform's scoped `AGENT.md` playbook.
 3. **Review, Copy & Repair:**
    - Filter by **Hardware / Software / Safety** checks and view wall-clock speed (`ms`).
    - Click **AI Summary** for the ensemble technician brief (Ollama + Claude + Gemini; engine failures are isolated, never blocking).
@@ -62,7 +73,7 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
 ./diagnosis/la-diag verify-hash /path/to/clone.img --expected <sha256>
 ```
 
-`triage --target` accepts: `all`, `ios/apple`, `macos`, `android`, `samsung`, `pc`, `ps5`, `ps4`, `switch`, `quest`, `steam`, `xbox`, `data_recovery` (comma-separated allowed, aliases like `steamdeck`, `oculus`, `ps4pro` supported).
+`triage --target` requires an explicit platform: `ios/apple`, `macos`, `android`, `samsung`, `pc`, `ps5`, `ps4`, `switch`, `quest`, `steam`, `xbox`, `data_recovery` (comma-separated allowed, aliases like `steamdeck`, `oculus`, `ps4pro` supported; wildcard `all` is disabled).
 
 ## Safety Protocol
 All operations enforce [AGENT.md](AGENT.md): read-only default, zero destructive commands (`FORBIDDEN_BINARIES` + enforced `FORBIDDEN_TOKENS` — including `fastboot oem unlock` / `flashing unlock` patterns), 1.5x destination space HALT rule for data recovery, I/O error HALT triggers, per-platform crash isolation, and fsynced JSONL audit logs in `diagnosis/logs/`.
