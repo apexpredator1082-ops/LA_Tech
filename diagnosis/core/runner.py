@@ -199,7 +199,7 @@ def _persist_to_db(report: TriageReport, audit: AuditLogger, effective_logs_dir:
                 ticket_id=audit.ticket_id,
                 category="pipeline",
                 action="db_save_failed",
-                note=f"SQLite save failed ({type(exc).__name__}: {exc}); JSONL audit + report file remain authoritative.",
+                note=f"PostgreSQL save failed ({type(exc).__name__}: {exc}); JSONL audit + report file remain authoritative.",
             )
         )
 

@@ -1,10 +1,9 @@
 """Append-only PostgreSQL store for LA Tech work orders, triage runs, and AI briefs.
 
-Mirrors the SQLite store (db/store.py) schema and API on PostgreSQL.
-Connection comes from LA_TECH_PG_DSN (shop default port 5199):
-    postgresql://la_tech_app:<password>@<host>:5199/la_tech
+Connection comes from LA_TECH_PG_DSN (shop-designated port 5199):
+    postgresql://latech:<password>@<host>:5199/la_tech
 The port always comes from the DSN — nothing is hardcoded.
-Falls back to the SQLite store when psycopg is missing or unreachable.
+PostgreSQL is the sole work-order store; unreachable PG fails loudly.
 """
 
 from __future__ import annotations
@@ -82,7 +81,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_briefs_wo ON ai_briefs(work_order, created_at 
 
 
 class PostgresDB:
-    """Append-only PostgreSQL store mirroring DiagnosisDB (SQLite) semantics."""
+    """Append-only PostgreSQL store for LA Tech work orders, runs, checks, and AI briefs."""
 
     def __init__(self, dsn: str) -> None:
         import psycopg
@@ -90,7 +89,7 @@ class PostgresDB:
         self.dsn = dsn
         self._lock = threading.Lock()
         self._pg = psycopg
-        # Verify connectivity + schema up front (fail fast, unlike lazy SQLite).
+        # Verify connectivity + schema up front (fail fast on unreachable PG).
         with self._connect() as conn:
             conn.execute(PG_SCHEMA)
 

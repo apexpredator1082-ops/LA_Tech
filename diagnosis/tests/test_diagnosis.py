@@ -270,11 +270,42 @@ def test_manuals_engine_and_path_traversal_guard(tmp_path: Path, monkeypatch: py
 def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import diagnosis.db.store as store_mod
 
-    monkeypatch.delenv("LA_TECH_PG_DSN", raising=False)  # exercise the SQLite path offline
+    class _FakePGStore:
+        def __init__(self) -> None:
+            self.runs: list[dict[str, object]] = []
+
+        def save_triage_report(self, report) -> int:  # noqa: ANN001
+            self.runs.append(
+                {
+                    "work_order": report.work_order,
+                    "ticket_id": report.ticket_id,
+                    "categories": ", ".join(report.categories),
+                    "symptom_note": report.symptom_note or "",
+                    "overall_status": report.overall_status.value,
+                }
+            )
+            return len(self.runs)
+
+        def save_ai_brief(self, *_args, **_kwargs) -> None:  # noqa: ANN002, ANN003
+            return None
+
+        def search_work_orders(self, query: str = "", **_kwargs) -> list[dict[str, object]]:  # noqa: ANN003
+            q = query.strip().lower()
+            if not q:
+                return list(self.runs)
+            return [r for r in self.runs if q in str(r["work_order"]).lower() or q in str(r["symptom_note"]).lower()]
+
+        def get_stats(self) -> dict[str, object]:
+            return {
+                "db_path": "postgresql://127.0.0.1:5199/la_tech",
+                "work_orders_total": len({r["work_order"] for r in self.runs}),
+                "triage_runs_total": len(self.runs),
+                "runs_by_status": {},
+            }
+
+    fake_pg = _FakePGStore()
     monkeypatch.setattr(store_mod, "_PG_DB", None)
-    monkeypatch.setattr(
-        store_mod, "get_db", lambda logs_dir=None: store_mod._get_sqlite_db(logs_dir)
-    )
+    monkeypatch.setattr(store_mod, "get_db", lambda logs_dir=None: fake_pg)
     monkeypatch.setattr("diagnosis.core.runner.DEFAULT_LOGS_DIR", tmp_path)
     monkeypatch.setattr("diagnosis.ui.app.DEFAULT_LOGS_DIR", tmp_path)
     client = TestClient(app)
@@ -368,7 +399,7 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     assert audit_resp.status_code == 200
     assert len(audit_resp.json()) >= 1
 
-    # Step 4: SQLite SQL search & stats endpoints
+    # Step 4: PostgreSQL search & stats endpoints
     db_search = client.get("/api/db/work-orders?q=HDMI")
     assert db_search.status_code == 200
     assert any(r["work_order"] == "WO-9001" for r in db_search.json())
@@ -817,29 +848,18 @@ def test_auth_token_middleware(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert ok_query.status_code == 200
 
 
-def test_db_file_permissions_restricted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """SQLite store restricts customer PII file perms to owner-only (0600)."""
-    import os
-
-    import stat as stat_mod
-
-    # This test targets the SQLite store explicitly — neutralize any configured pg DSN.
-    monkeypatch.delenv("LA_TECH_PG_DSN", raising=False)
-    monkeypatch.setattr("diagnosis.db.store._PG_DB", None)
+def test_pg_store_requires_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL (:5199) is the sole store — unset LA_TECH_PG_DSN fails loudly with no SQLite fallback."""
     import diagnosis.db.store as store_mod
 
+    monkeypatch.delenv("LA_TECH_PG_DSN", raising=False)
+    monkeypatch.setattr(store_mod, "_PG_DB", None)
     monkeypatch.setattr(
-        store_mod,
-        "get_db",
-        lambda logs_dir=None: store_mod._get_sqlite_db(logs_dir),
+        "diagnosis.core.config.get_settings",
+        lambda: SimpleNamespace(pg_dsn=""),
     )
-
-    from diagnosis.db.store import _get_sqlite_db
-
-    logs_dir = tmp_path / "logs"
-    db = _get_sqlite_db(logs_dir)
-    mode = stat_mod.S_IMODE(os.stat(db.db_path).st_mode)
-    assert mode == 0o600
+    with pytest.raises(RuntimeError, match="LA_TECH_PG_DSN is required"):
+        store_mod.get_db()
 
 
 def test_explicit_device_target_required_and_wildcard_rejected(tmp_path: Path) -> None:

@@ -29,7 +29,7 @@ RUN pip install --no-cache-dir -r /app/diagnosis/requirements.txt
 
 COPY . /app/diagnosis
 
-# Mutable state (logs/, la_tech.db when SQLite mode) is a mounted volume so
+# Immutable audit logs and reports live on a mounted volume so
 # containers stay ephemeral and bench history survives upgrades.
 RUN groupadd --system latech \
     && useradd --system --gid latech --create-home latech \

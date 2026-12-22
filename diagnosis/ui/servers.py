@@ -46,7 +46,7 @@ DEFAULT_FASTAPI_SERVERS: tuple[FastAPIServerTarget, ...] = (
         host="0.0.0.0",  # nosec B104
         port=9110,
         app_import="diagnosis.ui.app:app",
-        notes="Central AMD Ryzen + RX 7900 XTX (24GB VRAM, 64GB RAM, NVMe/SSD vault) running shared ROCm Ollama (:11434) + SQLite hub. Set LA_TECH_AUTH_TOKEN to require a bearer token.",
+        notes="Central AMD Ryzen + RX 7900 XTX (24GB VRAM, 64GB RAM, NVMe/SSD vault) running shared ROCm Ollama (:11434) + PostgreSQL (:5199) hub. Set LA_TECH_AUTH_TOKEN to require a bearer token.",
     ),
     FastAPIServerTarget(
         name="la-tech-macbook-apple",

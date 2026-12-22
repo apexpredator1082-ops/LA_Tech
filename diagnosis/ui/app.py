@@ -202,13 +202,13 @@ def api_db_work_orders(
     platform: Optional[str] = Query(None, description="Filter by platform name"),
     limit: int = Query(30, ge=1, le=200),
 ) -> list[dict[str, object]]:
-    """Search work orders and reported failure notes in the standalone SQLite database."""
+    """Search work orders and reported failure notes in PostgreSQL (:5199)."""
     return db_store.get_db(DEFAULT_LOGS_DIR).search_work_orders(query=q, status=status, platform=platform, limit=limit)
 
 
 @app.get("/api/db/stats")
 def api_db_stats() -> dict[str, object]:
-    """Return bench work-order and triage run totals from SQLite."""
+    """Return bench work-order and triage run totals from PostgreSQL (:5199)."""
     return db_store.get_db(DEFAULT_LOGS_DIR).get_stats()
 
 

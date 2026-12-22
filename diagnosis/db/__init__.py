@@ -1,5 +1,6 @@
-"""LA Tech standalone SQLite SQL database layer."""
+"""LA Tech PostgreSQL database layer (shop-designated port 5199)."""
 
-from diagnosis.db.store import DiagnosisDB, get_db
+from diagnosis.db.pg_store import PostgresDB
+from diagnosis.db.store import get_db
 
-__all__ = ["DiagnosisDB", "get_db"]
+__all__ = ["PostgresDB", "get_db"]
