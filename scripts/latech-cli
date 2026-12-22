@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Bind the host terminal directly to the running la_tech_app container CLI.
+# Examples:
+#   ./scripts/latech-cli shell
+#   ./scripts/latech-cli health
+#   ./scripts/latech-cli triage --ticket WO-1042 --target apple --symptom "boot loop"
+set -euo pipefail
+
+CONTAINER="${LA_TECH_CONTAINER:-la_tech_app}"
+DOCKER_FLAGS=(-i)
+if [ -t 0 ] && [ -t 1 ]; then
+    DOCKER_FLAGS=(-it)
+fi
+
+if [ "${1:-}" = "shell" ] || [ "${1:-}" = "bash" ]; then
+    exec docker exec "${DOCKER_FLAGS[@]}" "${CONTAINER}" /bin/bash
+fi
+
+if [ "$#" -eq 0 ]; then
+    exec docker exec "${DOCKER_FLAGS[@]}" "${CONTAINER}" python -m diagnosis.cli --help
+fi
+
+exec docker exec "${DOCKER_FLAGS[@]}" "${CONTAINER}" python -m diagnosis.cli "$@"

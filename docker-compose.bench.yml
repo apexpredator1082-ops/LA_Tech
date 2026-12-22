@@ -1,0 +1,34 @@
+# LA Tech Physical Bench Hardware Passthrough Overlay (Linux)
+#
+# Use on the physical shop bench when running the console inside Docker so
+# hot-plugged USB devices (DFU, Recovery, Odin, RCM, ADB), host usbmuxd (iOS),
+# and RX-only UART serial adapters (PS4/PS5) stay reachable without restarting:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.bench.yml up -d
+#
+# Ensure host `usbmuxd` is running (`systemctl enable --now usbmuxd`) and
+# set LA_TECH_DIALOUT_GID / LA_TECH_PLUGDEV_GID in `.env` if your distro's
+# GIDs differ from Debian/Ubuntu defaults (20 / 46).
+#
+# TIP: For zero container-USB friction (including raw SMART / NVMe block reads),
+# you can alternatively run only Postgres + Ollama in Docker and run the app
+# natively on the Linux bench host (see BENCH_RUNBOOK.md).
+
+services:
+  app:
+    # Hot-plug USB + UART device major numbers:
+    #   189 = USB devices (/dev/bus/usb/* — iOS, Android, Samsung, Quest, Switch, Xbox)
+    #   188 = USB-to-Serial UART (/dev/ttyUSB* — PS5 / PS4 passive RX UART)
+    #   166 = USB CDC/ACM serial (/dev/ttyACM*)
+    device_cgroup_rules:
+      - "c 189:* rwm"
+      - "c 188:* rwm"
+      - "c 166:* rwm"
+    group_add:
+      - "${LA_TECH_DIALOUT_GID:-20}"
+      - "${LA_TECH_PLUGDEV_GID:-46}"
+    volumes:
+      - app_logs:/data/logs
+      - /dev/bus/usb:/dev/bus/usb
+      - /var/run/usbmuxd:/var/run/usbmuxd
+      - /sys/bus/usb:/sys/bus/usb:ro

@@ -14,6 +14,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         adb \
+        fastboot \
+        libimobiledevice-utils \
+        nvme-cli \
+        ethtool \
+        lm-sensors \
         util-linux \
         usbutils \
         pciutils \
