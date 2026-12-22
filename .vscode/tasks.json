@@ -1,0 +1,35 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "LA Tech: Start FastAPI Bench Console (:8765)",
+      "type": "shell",
+      "command": "${workspaceFolder}/diagnosis/la-diag serve --host 127.0.0.1 --port 8765",
+      "isBackground": true,
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      "label": "LA Tech: Run Pytest Suite",
+      "type": "shell",
+      "command": "PYTHONPATH=${workspaceFolder} pytest -v diagnosis/tests/test_diagnosis.py",
+      "problemMatcher": [],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "LA Tech: Check Diagnostic Tools",
+      "type": "shell",
+      "command": "${workspaceFolder}/diagnosis/la-diag tools",
+      "problemMatcher": []
+    },
+    {
+      "label": "LA Tech: Run Shop Node Installer (./install.sh)",
+      "type": "shell",
+      "command": "${workspaceFolder}/install.sh",
+      "problemMatcher": []
+    }
+  ]
+}
