@@ -13,12 +13,15 @@ import json
 import subprocess  # nosec B404
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from diagnosis.core.config import Settings, get_settings
 from diagnosis.core.models import TriageReport
+
+DIAGNOSIS_ROOT = Path(__file__).resolve().parent.parent
 
 SYSTEM_PROMPT = (
     "You are an expert LA Tech bench repair & data-recovery triage assistant. "
@@ -41,8 +44,24 @@ ANALYSIS_ONLY_GUARD = (
 )
 
 
+def _load_platform_playbooks(categories: list[str]) -> dict[str, str]:
+    """Load the scoped AGENT.md playbook for each explicitly selected device platform."""
+    playbooks: dict[str, str] = {}
+    for cat in categories:
+        slug = cat.strip().lower()
+        if not slug or "/" in slug or "\\" in slug or ".." in slug:
+            continue
+        playbook_path = DIAGNOSIS_ROOT / slug / "AGENT.md"
+        if playbook_path.is_file():
+            try:
+                playbooks[slug] = playbook_path.read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                continue
+    return playbooks
+
+
 def _build_user_content(report: TriageReport) -> str:
-    """Compact JSON snapshot of a TriageReport safe to hand to any engine."""
+    """Compact JSON snapshot of a TriageReport + scoped platform AGENT.md playbooks."""
     compact_checks = [
         {
             "category": c.category,
@@ -54,16 +73,16 @@ def _build_user_content(report: TriageReport) -> str:
         }
         for c in report.checks
     ]
-    return json.dumps(
-        {
-            "work_order": report.work_order,
-            "overall_status": report.overall_status.value,
-            "categories": report.categories,
-            "halt_reasons": report.halt_reasons,
-            "checks": compact_checks,
-        },
-        indent=2,
-    )
+    payload: dict[str, Any] = {
+        "work_order": report.work_order,
+        "overall_status": report.overall_status.value,
+        "categories": report.categories,
+        "symptom_note": report.symptom_note,
+        "halt_reasons": report.halt_reasons,
+        "platform_playbooks": _load_platform_playbooks(report.categories),
+        "checks": compact_checks,
+    }
+    return json.dumps(payload, indent=2)
 
 
 def synthesize_triage_with_ollama(

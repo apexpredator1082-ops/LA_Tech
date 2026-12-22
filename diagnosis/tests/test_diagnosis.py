@@ -840,3 +840,37 @@ def test_db_file_permissions_restricted(tmp_path: Path, monkeypatch: pytest.Monk
     db = _get_sqlite_db(logs_dir)
     mode = stat_mod.S_IMODE(os.stat(db.db_path).st_mode)
     assert mode == 0o600
+
+
+def test_explicit_device_target_required_and_wildcard_rejected(tmp_path: Path) -> None:
+    """Shotgun 'all'/'auto' and empty targets are rejected — tech selects the exact device."""
+    with pytest.raises(ValueError, match="Explicit device platform required"):
+        run_triage(targets=[], work_order="WO-EXPLICIT-1", logs_dir=tmp_path)
+    with pytest.raises(ValueError, match="Wildcard"):
+        run_triage(targets=["all"], work_order="WO-EXPLICIT-2", logs_dir=tmp_path)
+    with pytest.raises(ValueError, match="Unknown device platform"):
+        run_triage(targets=["microwave"], work_order="WO-EXPLICIT-3", logs_dir=tmp_path)
+
+    client = TestClient(app)
+    resp_all = client.post("/api/triage", json={"targets": ["all"], "work_order": "WO-EXPLICIT-4"})
+    assert resp_all.status_code == 400
+
+
+def test_ai_prompt_loads_only_selected_platform_agent_md() -> None:
+    """AI brief context injects ONLY the selected device's scoped AGENT.md playbook."""
+    import json
+
+    from diagnosis.backend.ai_triage import _build_user_content
+    from diagnosis.core.models import TriageReport
+
+    report = TriageReport(
+        work_order="WO-PS5-99",
+        ticket_id="WO-PS5-99",
+        categories=["ps5"],
+        symptom_note="No HDMI output, white light stays on",
+        audit_log_path="",
+    )
+    payload = json.loads(_build_user_content(report))
+    assert payload["symptom_note"] == "No HDMI output, white light stays on"
+    assert list(payload["platform_playbooks"].keys()) == ["ps5"]
+    assert "PlayStation 5" in payload["platform_playbooks"]["ps5"]

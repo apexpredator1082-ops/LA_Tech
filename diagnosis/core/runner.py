@@ -97,15 +97,32 @@ def generate_ticket_id(prefix: str = "WO") -> str:
 
 
 def _resolve_targets(targets: list[str] | None) -> list[str]:
-    chosen = [t.lower().strip() for t in (targets or list(VALID_TARGETS))]
-    if "all" in chosen or "auto" in chosen:
-        return list(VALID_TARGETS)
+    if not targets:
+        raise ValueError(
+            f"Explicit device platform required ({', '.join(VALID_TARGETS)}). "
+            "Full-bench shotgun scans are disabled."
+        )
+    chosen = [t.lower().strip() for t in targets if t and t.strip()]
+    if not chosen or any(t in {"all", "auto"} for t in chosen):
+        raise ValueError(
+            f"Select an explicit device platform ({', '.join(VALID_TARGETS)}). "
+            "Wildcard 'all'/'auto' scans are disabled to avoid wasted compute and noisy logs."
+        )
     ordered: list[str] = []
+    unknown: list[str] = []
     for item in chosen:
         alias = TARGET_ALIASES.get(item, item)
-        if alias in VALID_TARGETS and alias not in ordered:
-            ordered.append(alias)
-    return ordered or list(VALID_TARGETS)
+        if alias in VALID_TARGETS:
+            if alias not in ordered:
+                ordered.append(alias)
+        else:
+            unknown.append(item)
+    if unknown or not ordered:
+        raise ValueError(
+            f"Unknown device platform(s): {', '.join(unknown) or 'none'}. "
+            f"Valid platforms: {', '.join(VALID_TARGETS)}."
+        )
+    return ordered
 
 
 def _merge_options(options: TriageOptions | None, kwargs: dict[str, Any]) -> TriageOptions:

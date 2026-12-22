@@ -53,7 +53,7 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
 
 ## Bench Workflow
 1. **Lock Work Order #:** Type a Work Order # or scan a QR/barcode (plain `1042`, `WO-1042`, JSON QR, URL QR, or `WO:1042`), add the **Reported Issue**, pick **Hardware/Software focus**, **connection type**, and **AI engine**, then press `Enter`.
-2. **Run Parallel Hardware & Software Scan:** Click **Full Bench Scan** or a specific platform (**iOS**, **macOS**, **Android**, **Samsung**, **PC**, **PS5**, **PS4**, **Xbox**, **Switch**, **Steam Deck**, **Quest VR**, **Data Recovery**).
+2. **Select the Exact Device Platform:** Click the exact platform on the bench (**iOS**, **macOS**, **Android**, **Samsung**, **PC**, **PS5**, **PS4**, **Xbox**, **Switch**, **Steam Deck**, **Quest VR**, or **Data Recovery**) — one focused session per device, no shotgun "scan all" noise, and the AI automatically loads that platform's scoped `AGENT.md` playbook.
 3. **Review, Copy & Repair:**
    - Filter by **Hardware / Software / Safety** checks and view wall-clock speed (`ms`).
    - Click **AI Summary** for the ensemble technician brief (Ollama + Claude + Gemini; engine failures are isolated, never blocking).
@@ -73,7 +73,7 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
 ./diagnosis/la-diag verify-hash /path/to/clone.img --expected <sha256>
 ```
 
-`triage --target` accepts: `all`, `ios/apple`, `macos`, `android`, `samsung`, `pc`, `ps5`, `ps4`, `switch`, `quest`, `steam`, `xbox`, `data_recovery` (comma-separated allowed, aliases like `steamdeck`, `oculus`, `ps4pro` supported).
+`triage --target` requires an explicit platform: `ios/apple`, `macos`, `android`, `samsung`, `pc`, `ps5`, `ps4`, `switch`, `quest`, `steam`, `xbox`, `data_recovery` (comma-separated allowed, aliases like `steamdeck`, `oculus`, `ps4pro` supported; wildcard `all` is disabled).
 
 ## Safety Protocol
 All operations enforce [AGENT.md](AGENT.md): read-only default, zero destructive commands (`FORBIDDEN_BINARIES` + enforced `FORBIDDEN_TOKENS` — including `fastboot oem unlock` / `flashing unlock` patterns), 1.5x destination space HALT rule for data recovery, I/O error HALT triggers, per-platform crash isolation, and fsynced JSONL audit logs in `diagnosis/logs/`.
