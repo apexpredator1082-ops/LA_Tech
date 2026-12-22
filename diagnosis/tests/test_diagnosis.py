@@ -1007,3 +1007,47 @@ def test_all_12_ui_clicks_have_specialist_agent_and_pii_safe_web_research(monkey
     assert versions["apple"] == "iOS 18.3"
     assert "iPhone16,2" in captured["query"] and "iOS 18.3" in captured["query"]
     assert research["source"] == "duckduckgo" and len(research["results"]) == 1
+
+
+def test_mcp_streamable_http_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST /mcp speaks JSON-RPC 2.0 MCP (initialize, tools/list, tools/call) and enforces explicit platform selection."""
+    import json
+
+    import diagnosis.ui.app as app_mod
+    from diagnosis.ui.auth import AuthConfig
+
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", AuthConfig("latech", "", "", b"test"))
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
+    client = TestClient(app)
+
+    init_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_resp.status_code == 200
+    assert init_resp.json()["result"]["serverInfo"]["name"] == "la-tech-bench-mcp"
+
+    list_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    assert list_resp.status_code == 200
+    tool_names = {t["name"] for t in list_resp.json()["result"]["tools"]}
+    assert {"latech_list_specialists", "latech_run_device_triage", "latech_run_specialist_brief", "latech_live_web_research"} <= tool_names
+
+    call_resp = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "latech_list_specialists", "arguments": {}}},
+    )
+    assert call_resp.status_code == 200
+    result = call_resp.json()["result"]
+    assert result["isError"] is False
+    parsed = json.loads(result["content"][0]["text"])
+    assert parsed["count"] == 12
+
+    # Wildcard platform via MCP is rejected cleanly as isError=True
+    bad_call = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "latech_run_device_triage", "arguments": {"platform": "all", "work_order": "WO-MCP-1"}},
+        },
+    )
+    assert bad_call.status_code == 200
+    assert bad_call.json()["result"]["isError"] is True

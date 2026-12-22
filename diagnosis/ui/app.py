@@ -42,6 +42,7 @@ from diagnosis.ui.auth import (
     verify_credentials,
     verify_session_token,
 )
+from diagnosis.ui.mcp_server import build_mcp_router
 from diagnosis.ui.servers import build_placeholder_router
 
 UI_DIR = REPO_ROOT / "ui"
@@ -117,10 +118,10 @@ async def auth_token_middleware(request: Request, call_next):
     if cfg.login_enabled and verify_session_token(session_cookie, cfg):
         return await call_next(request)
 
-    if not cfg.login_enabled and request.method in ("GET", "HEAD") and not path.startswith("/api"):
+    if not cfg.login_enabled and request.method in ("GET", "HEAD") and not path.startswith("/api") and path != "/mcp":
         return await call_next(request)
 
-    if not path.startswith("/api"):
+    if not path.startswith("/api") and path != "/mcp":
         return RedirectResponse(url="/login", status_code=302)
 
     return JSONResponse(
@@ -131,6 +132,7 @@ async def auth_token_middleware(request: Request, call_next):
 
 
 app.include_router(build_placeholder_router())
+app.include_router(build_mcp_router())
 if UI_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")
 
