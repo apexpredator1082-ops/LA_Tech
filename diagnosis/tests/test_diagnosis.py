@@ -274,7 +274,6 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
 
     home = client.get("/")
     assert home.status_code == 200
-    assert "#C1383A" in home.text
     assert "PS5Guys" in home.text
     assert "iOS (iPhone / iPad)" in home.text
     assert "macOS (Mac)" in home.text
@@ -287,9 +286,18 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     assert "Samsung (Galaxy)" in home.text
     assert "Lock Work Order" in home.text
     assert "Pull Manuals" in home.text
+    assert 'id="symptomInput"' in home.text
     assert 'id="focusSelect"' in home.text
     assert 'id="connectionSelect"' in home.text
     assert 'id="aiChoiceSelect"' in home.text
+
+    css = client.get("/static/styles.css")
+    assert css.status_code == 200
+    assert "#C1383A" in css.text
+
+    js = client.get("/static/app.js")
+    assert js.status_code == 200
+    assert "appendSymptom" in js.text
 
     health = client.get("/api/health")
     assert health.status_code == 200
@@ -322,6 +330,7 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
             "diagnosis_scope": "hardware",
             "connection_type": "uart-ttl",
             "ai_choice": "ollama",
+            "symptom_note": "No HDMI output, white light stays on",
         },
     )
     assert resp.status_code == 200
@@ -331,6 +340,7 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     assert data["diagnosis_scope"] == "hardware"
     assert data["connection_type"] == "uart-ttl"
     assert data["ai_choice"] == "ollama"
+    assert data["symptom_note"] == "No HDMI output, white light stays on"
     assert "NO_CORRECTIONS" in data["repair_gate_status"]
     assert "macos" in data["categories"]
     assert all(c["check_type"] in {"hardware", "safety"} or c["status"] == "halt" for c in data["checks"])
@@ -350,6 +360,15 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     audit_resp = client.get("/api/tickets/WO-9001/audit")
     assert audit_resp.status_code == 200
     assert len(audit_resp.json()) >= 1
+
+    # Step 4: SQLite SQL search & stats endpoints
+    db_search = client.get("/api/db/work-orders?q=HDMI")
+    assert db_search.status_code == 200
+    assert any(r["work_order"] == "WO-9001" for r in db_search.json())
+
+    db_stats = client.get("/api/db/stats")
+    assert db_stats.status_code == 200
+    assert db_stats.json()["work_orders_total"] >= 1
 
 
 def test_dotenv_settings_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

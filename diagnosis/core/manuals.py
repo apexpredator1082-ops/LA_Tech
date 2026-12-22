@@ -312,6 +312,33 @@ def extract_manual_suggestions(report: TriageReport) -> list[dict[str, str]]:
             seen.add(query.lower())
             suggestions.append({"platform": chk.category, "query": query, "reason": chk.summary})
 
+    # Auto-suggest manuals from reported symptom keywords (e.g. HDMI, battery, screen, fan, charging port)
+    symptom = (report.symptom_note or "").strip().lower()
+    if symptom:
+        part_hints = (
+            ("hdmi", "HDMI port replacement"),
+            ("screen", "screen replacement"),
+            ("display", "display screen replacement"),
+            ("battery", "battery replacement"),
+            ("charge", "charging port battery replacement"),
+            ("charging", "charging port replacement"),
+            ("fan", "fan cooling replacement"),
+            ("overheat", "thermal paste fan replacement"),
+            ("hot", "thermal paste fan replacement"),
+            ("drive", "SSD hard drive replacement"),
+            ("ssd", "SSD replacement"),
+            ("joycon", "Joy-Con joystick replacement"),
+            ("joystick", "joystick replacement"),
+        )
+        matched_part = next((hint for kw, hint in part_hints if kw in symptom), "")
+        primary_cat = report.categories[0] if report.categories else "device"
+        base_model = detected_models.get(primary_cat) or primary_cat.upper()
+        if matched_part:
+            q = f"{base_model} {matched_part}".strip()
+            if q.lower() not in seen:
+                seen.add(q.lower())
+                suggestions.insert(0, {"platform": primary_cat, "query": q, "reason": f"Reported issue: {report.symptom_note}"})
+
     # Always include base model suggestion if detected and not yet added
     for cat, model in detected_models.items():
         if model.lower() not in seen:

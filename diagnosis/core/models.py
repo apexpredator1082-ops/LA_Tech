@@ -76,6 +76,7 @@ class TriageReport(BaseModel):
     diagnosis_scope: DiagnosisScope = "both"
     connection_type: str = "usb"
     ai_choice: str = "ensemble"
+    symptom_note: str | None = None
     started_at: str = Field(default_factory=utc_now_iso)
     finished_at: str = Field(default_factory=utc_now_iso)
     duration_ms: int = 0

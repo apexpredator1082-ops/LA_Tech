@@ -4,6 +4,9 @@ __pycache__/
 diagnosis/logs/*.jsonl
 diagnosis/logs/*.json
 diagnosis/logs/*.log
+diagnosis/logs/*.db
+diagnosis/logs/*.db-wal
+diagnosis/logs/*.db-shm
 diagnosis/logs/manuals_cache/
 .venv/
 .env

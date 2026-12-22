@@ -50,6 +50,7 @@ class PipelinePayload(BaseModel):
     diagnosis_scope: str = "both"
     connection_type: str = "usb"
     ai_choice: str = "ensemble"
+    symptom_note: str | None = None
     categories: list[str]
     duration_ms: int
     hardware_findings: list[str] = Field(default_factory=list)
@@ -152,6 +153,7 @@ def build_pipeline_payload(report: TriageReport) -> PipelinePayload:
         f"LA TECH DIAGNOSTIC SUMMARY — WO: {report.work_order}",
         f"Status: {report.overall_status.value.upper()} | Platforms: {', '.join(report.categories)} | Time: {report.duration_ms}ms",
         f"Focus: {report.diagnosis_scope.upper()} | Connection: {report.connection_type} | AI: {report.ai_choice}",
+        f"Reported Issue (Looking For): {report.symptom_note or 'Not specified'}",
         f"Repair Gate: {report.repair_gate_status}",
         f"Estimated Time to Fix: {report.estimated_time_to_fix}",
     ]
@@ -181,6 +183,7 @@ def build_pipeline_payload(report: TriageReport) -> PipelinePayload:
         diagnosis_scope=report.diagnosis_scope,
         connection_type=report.connection_type,
         ai_choice=report.ai_choice,
+        symptom_note=report.symptom_note,
         categories=list(report.categories),
         duration_ms=report.duration_ms,
         hardware_findings=hw,

@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LA Tech // PS5Guys — Rapid Hardware &amp; Software Diagnosis</title>
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>LA Tech <span class="brand-accent">//</span> PS5Guys Bench Diagnosis</h1>
+    <span class="pill">STRICT Read-Only</span>
+    <span id="ollamaPill" class="pill pill-dark">Ollama: checking...</span>
+  </div>
+  <div id="toolStrip" class="tool-strip"></div>
+</header>
+
+<div class="layout">
+  <main>
+    <div id="step1Card" class="card">
+      <div class="section-title">
+        <span>1. Work Order Intake (Required First)</span>
+        <span id="woStepHint" style="color:var(--muted); font-weight:600; text-transform:none;">Scan QR or type WO # and press Enter</span>
+      </div>
+      <div class="controls-row">
+        <input id="ticketInput" type="text" placeholder="Scan QR code or enter Work Order # (e.g. WO-1042 or 1042)" autofocus />
+        <button type="button" class="btn btn-primary" onclick="lockWorkOrder()">Lock Work Order</button>
+        <button type="button" class="btn" onclick="fillTempWorkOrder()">Temp WO</button>
+      </div>
+
+      <div class="symptom-box">
+        <label class="field-label" for="symptomInput" style="color:#6e4700;">Reported Issue — What Is The Device Failing To Do? (So Tech &amp; AI Know What To Look For)</label>
+        <div class="chip-row">
+          <button type="button" class="symptom-chip" onclick="appendSymptom('No power / will not turn on')">No Power</button>
+          <button type="button" class="symptom-chip" onclick="appendSymptom('No display / HDMI output dead')">No Display / HDMI</button>
+          <button type="button" class="symptom-chip" onclick="appendSymptom('Will not charge / battery drains fast')">Won't Charge / Battery</button>
+          <button type="button" class="symptom-chip" onclick="appendSymptom('Overheating / loud fan / thermal shutdown')">Overheating / Fan</button>
+          <button type="button" class="symptom-chip" onclick="appendSymptom('Boot loop / OS crash / stuck on logo')">Boot Loop / Crash</button>
+          <button type="button" class="symptom-chip" onclick="appendSymptom('Liquid damage / corrosion suspected')">Liquid Damage</button>
+          <button type="button" class="symptom-chip" onclick="appendSymptom('Drive not detected / clicking / data recovery needed')">Drive Clicking / Missing</button>
+        </div>
+        <textarea id="symptomInput" placeholder="Describe what the device is failing to do (e.g. PS5 white light stays on with no HDMI output, or iPhone 15 Pro stuck at 1% charge)..."></textarea>
+      </div>
+
+      <div class="intake-options">
+        <div>
+          <label class="field-label" for="focusSelect">Diagnosis Focus (Hardware / Software)</label>
+          <select id="focusSelect">
+            <option value="both" selected>Both (Hardware + Software)</option>
+            <option value="hardware">Hardware Only</option>
+            <option value="software">Software Only</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="connectionSelect">Connection Type</label>
+          <select id="connectionSelect">
+            <option value="usb" selected>USB / Direct Cable</option>
+            <option value="usb-c-dfu">USB-C / Thunderbolt (DFU / Target Disk)</option>
+            <option value="uart-ttl">UART Serial (3.3V TTL / PS5 / PS4)</option>
+            <option value="sata-nvme-dock">SATA / NVMe Dock / Disk Image</option>
+            <option value="local-host">Local Bench Host</option>
+            <option value="wireless-lan">Wireless / Shop LAN</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="aiChoiceSelect">AI Choice</label>
+          <select id="aiChoiceSelect">
+            <option value="ensemble" selected>Ensemble (Ollama + Claude + Gemini)</option>
+            <option value="ollama">Ollama Only</option>
+            <option value="claude">Claude Only</option>
+            <option value="agy">Gemini (AGY) Only</option>
+            <option value="codex">Codex (Read-Only Sandbox)</option>
+            <option value="none">None (Deterministic Only)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="woBanner" class="wo-banner">
+        <div>
+          <strong style="font-size:1rem;">Active Work Order: <span id="activeWoText" style="color:var(--star-gold);"></span></strong>
+          <div id="activeWoMeta" class="wo-meta"></div>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="resetWorkOrder()">Next / Switch WO</button>
+      </div>
+
+      <div style="margin-top:16px;" class="section-title">
+        <span>2. Select Device Platform (Fast Parallel Hardware &amp; Software Scan)</span>
+      </div>
+      <div id="targetGrid" class="target-grid locked">
+        <button class="target-btn primary-scan" onclick="runDiagnosis(['all'], this)">
+          <div class="t-name">Full Bench Scan</div>
+          <div class="t-desc">All platforms in parallel (fastest)</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['ios'], this)">
+          <div class="t-name">iOS (iPhone / iPad)</div>
+          <div class="t-desc">ideviceinfo, battery, storage, trust</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['macos'], this)">
+          <div class="t-name">macOS (Mac)</div>
+          <div class="t-desc">APFS/HFS+, DFU/Target Disk, SIP/batt</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['android'], this)">
+          <div class="t-name">Android</div>
+          <div class="t-desc">Batched ADB, thermals, /data, crashlog</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['samsung'], this)">
+          <div class="t-name">Samsung (Galaxy)</div>
+          <div class="t-desc">Galaxy ADB, Knox, Download/Odin state</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['pc'], this)">
+          <div class="t-name">PC (Linux / Win)</div>
+          <div class="t-desc">CPU, RAM, thermals, lsblk, lsusb</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['ps5'], this)">
+          <div class="t-name">PS5</div>
+          <div class="t-desc">UART adapter, USB bus, Orbis triage</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['ps4'], this)">
+          <div class="t-name">PS4 (Slim / Pro)</div>
+          <div class="t-desc">Syscon UART, 2.5&quot; SATA, Sony USB</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['xbox'], this)">
+          <div class="t-name">Xbox (One / Series)</div>
+          <div class="t-desc">USB endpoints, storage dock, manuals</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['switch'], this)">
+          <div class="t-name">Nintendo Switch</div>
+          <div class="t-desc">RCM / USB-C / Joy-Con / SD triage</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['steam'], this)">
+          <div class="t-name">Steam Deck</div>
+          <div class="t-desc">SteamOS / Valve USB / NVMe &amp; thermals</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['quest'], this)">
+          <div class="t-name">Oculus / Meta Quest VR</div>
+          <div class="t-desc">ADB VR telemetry, battery, storage</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['data_recovery'], this)">
+          <div class="t-name">Data Recovery</div>
+          <div class="t-desc">1.5x space, SHA-256, I/O HALT scan</div>
+        </button>
+      </div>
+
+      <div class="recovery-box">
+        <div class="section-title" style="margin-bottom: 8px;">Optional Data Recovery Pre-Flight Parameters</div>
+        <div class="recovery-grid">
+          <input id="sourceInput" type="text" placeholder="Source image or block path (e.g. /path/disk.img)" />
+          <input id="destInput" type="text" placeholder="Destination folder (1.5x free check)" />
+          <input id="expectedIdInput" type="text" placeholder="Expected UUID / Serial / SHA-256 prefix" />
+        </div>
+      </div>
+    </div>
+
+    <div id="resultsCard" class="card">
+      <div class="section-title">
+        <span>3. Assessment Output</span>
+        <span id="speedBadge" style="color:var(--muted); font-weight:700; text-transform:none;"></span>
+      </div>
+      <div id="resultsBody" style="color: var(--muted);">
+        Lock a Work Order # in Step 1, note what the device is failing to do, then click a platform card to run a parallel read-only scan.
+      </div>
+    </div>
+
+    <div id="manualsCard" class="card">
+      <div class="section-title">
+        <span>4. Hardware Replacement Manuals (iFixit + OEM + Local PDFs)</span>
+      </div>
+      <div class="controls-row" style="margin-bottom:10px;">
+        <input id="manualQueryInput" type="text" placeholder="Search model &amp; part (e.g. iPhone 15 Pro battery, PS5 HDMI, MacBook Pro screen)" />
+        <button type="button" class="btn btn-primary" onclick="searchManuals()">Pull Manuals</button>
+      </div>
+      <div id="manualSuggestions" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;"></div>
+      <div id="manualsBody" style="color: var(--muted); font-size:0.86rem;">
+        Run a device diagnosis for automatic part suggestions, or search any device + component above.
+      </div>
+      <div id="guideDetailBox" style="display:none; margin-top:12px;"></div>
+    </div>
+  </main>
+
+  <aside>
+    <div class="card">
+      <div class="section-title"><span>Work Orders (SQLite DB)</span></div>
+      <div id="dbStatsRow" class="db-stats-row"></div>
+      <div class="controls-row" style="margin-bottom:10px;">
+        <input id="woSearchInput" type="text" style="min-width:140px; padding:7px 10px; font-size:0.84rem;" placeholder="Search WO # or symptom..." />
+      </div>
+      <div id="ticketsList" style="color: var(--muted); font-size: 0.85rem;">Loading...</div>
+    </div>
+  </aside>
+</div>
+
+<footer>
+  <span>LA Tech // PS5Guys Operational Safety Protocol — Zero-Destruction &amp; Audit-Logged</span>
+  <span>Read-Only Hardware &amp; Software Triage · SQLite + SHA-256 JSONL Recorded</span>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -79,6 +79,7 @@ def run_triage(
     diagnosis_scope: DiagnosisScope = "both",
     connection_type: str = "usb",
     ai_choice: str = "ensemble",
+    symptom_note: str | None = None,
     logs_dir: Path | None = None,
 ) -> TriageReport:
     """Run selected read-only triage modules in parallel for a work order and persist audit log + report."""
@@ -106,6 +107,7 @@ def run_triage(
     scope_clean: DiagnosisScope = diagnosis_scope if diagnosis_scope in ("both", "hardware", "software") else "both"
     conn_clean = (connection_type or "usb").strip() or "usb"
     ai_clean = (ai_choice or "ensemble").strip() or "ensemble"
+    symptom_clean = symptom_note.strip() if symptom_note and symptom_note.strip() else None
 
     audit = AuditLogger(ticket_id=resolved_wo, logs_dir=effective_logs_dir)
     audit.record(
@@ -113,7 +115,8 @@ def run_triage(
             ticket_id=audit.ticket_id,
             category="intake",
             action="intake_config",
-            note=f"scope={scope_clean} connection={conn_clean} ai={ai_clean} targets={','.join(ordered_targets)}",
+            note=f"scope={scope_clean} connection={conn_clean} ai={ai_clean} targets={','.join(ordered_targets)}"
+            + (f" symptom={symptom_clean}" if symptom_clean else ""),
         )
     )
     report = TriageReport(
@@ -125,6 +128,7 @@ def run_triage(
         diagnosis_scope=scope_clean,
         connection_type=conn_clean,
         ai_choice=ai_clean,
+        symptom_note=symptom_clean,
         audit_log_path=str(audit.log_path),
     )
 
@@ -180,6 +184,12 @@ def run_triage(
     report.recompute_status()
     report.estimated_time_to_fix = estimate_time_to_fix(report)
     audit.save_report(report)
+    try:
+        from diagnosis.db.store import get_db
+
+        get_db(effective_logs_dir).save_triage_report(report)
+    except Exception:
+        pass
     return report
 
 
