@@ -10,7 +10,7 @@ from pathlib import Path
 from diagnosis.android.triage import run_android_triage
 from diagnosis.apple.triage import run_apple_triage
 from diagnosis.core.audit import DEFAULT_LOGS_DIR, AuditLogger
-from diagnosis.core.models import DiagnosticCheck, TriageReport, utc_now_iso
+from diagnosis.core.models import AuditEntry, DiagnosticCheck, DiagnosisScope, Severity, TriageReport, utc_now_iso
 from diagnosis.core.pipeline import PipelineAdapterPlaceholder, parse_work_order_input
 from diagnosis.data_recovery.triage import run_recovery_preflight
 from diagnosis.macos.triage import run_macos_triage
@@ -52,6 +52,9 @@ def run_triage(
     source_path: str | None = None,
     dest_path: str | None = None,
     expected_id: str | None = None,
+    diagnosis_scope: DiagnosisScope = "both",
+    connection_type: str = "usb",
+    ai_choice: str = "ensemble",
     logs_dir: Path | None = None,
 ) -> TriageReport:
     """Run selected read-only triage modules in parallel for a work order and persist audit log + report."""
@@ -76,13 +79,28 @@ def run_triage(
     final_qr = qr_payload.strip() if qr_payload and qr_payload.strip() else parsed_qr
     pipeline_ref = PipelineAdapterPlaceholder().lookup_work_order(resolved_wo, qr_payload=final_qr)
     effective_logs_dir = logs_dir if logs_dir is not None else DEFAULT_LOGS_DIR
+    scope_clean: DiagnosisScope = diagnosis_scope if diagnosis_scope in ("both", "hardware", "software") else "both"
+    conn_clean = (connection_type or "usb").strip() or "usb"
+    ai_clean = (ai_choice or "ensemble").strip() or "ensemble"
+
     audit = AuditLogger(ticket_id=resolved_wo, logs_dir=effective_logs_dir)
+    audit.record(
+        AuditEntry(
+            ticket_id=audit.ticket_id,
+            category="intake",
+            action="intake_config",
+            note=f"scope={scope_clean} connection={conn_clean} ai={ai_clean} targets={','.join(ordered_targets)}",
+        )
+    )
     report = TriageReport(
         work_order=resolved_wo,
         ticket_id=audit.ticket_id,
         qr_payload=final_qr,
         pipeline_status=pipeline_ref.pipeline_status,
         categories=ordered_targets,
+        diagnosis_scope=scope_clean,
+        connection_type=conn_clean,
+        ai_choice=ai_clean,
         audit_log_path=str(audit.log_path),
     )
 
@@ -113,6 +131,13 @@ def run_triage(
             futures = [(target, pool.submit(_run_one, target)) for target in ordered_targets]
             for _, fut in futures:
                 report.checks.extend(fut.result())
+
+    if scope_clean in ("hardware", "software"):
+        report.checks = [
+            chk
+            for chk in report.checks
+            if chk.check_type == scope_clean or chk.check_type == "safety" or chk.status == Severity.HALT
+        ]
 
     report.duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
     report.finished_at = utc_now_iso()

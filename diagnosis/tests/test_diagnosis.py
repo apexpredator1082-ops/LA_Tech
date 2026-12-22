@@ -281,6 +281,9 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     assert "PS5 / Console" in home.text
     assert "Lock Work Order" in home.text
     assert "Pull Manuals" in home.text
+    assert 'id="focusSelect"' in home.text
+    assert 'id="connectionSelect"' in home.text
+    assert 'id="aiChoiceSelect"' in home.text
 
     health = client.get("/api/health")
     assert health.status_code == 200
@@ -305,13 +308,26 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     missing_wo = client.post("/api/triage", json={"targets": ["pc"]})
     assert missing_wo.status_code == 400
 
-    resp = client.post("/api/triage", json={"targets": ["pc", "mac"], "qr_payload": '{"work_order": "WO-9001"}'})
+    resp = client.post(
+        "/api/triage",
+        json={
+            "targets": ["pc", "mac"],
+            "qr_payload": '{"work_order": "WO-9001"}',
+            "diagnosis_scope": "hardware",
+            "connection_type": "uart-ttl",
+            "ai_choice": "ollama",
+        },
+    )
     assert resp.status_code == 200
     data = resp.json()
     assert data["work_order"] == "WO-9001"
     assert data["duration_ms"] >= 1
+    assert data["diagnosis_scope"] == "hardware"
+    assert data["connection_type"] == "uart-ttl"
+    assert data["ai_choice"] == "ollama"
     assert "NO_CORRECTIONS" in data["repair_gate_status"]
     assert "macos" in data["categories"]
+    assert all(c["check_type"] in {"hardware", "safety"} or c["status"] == "halt" for c in data["checks"])
     checks = {c["name"]: c for c in data["checks"]}
     assert "pc_cpu_memory" in checks
 
@@ -367,6 +383,10 @@ def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: p
     from diagnosis.core.ai_triage import synthesize_triage_ensemble
     from diagnosis.core.models import TriageReport
 
+    # Pin to CLI-transport mode: no HTTP API keys in scope
+    for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
     report = TriageReport(work_order="WO-AI-1", ticket_id="WO-AI-1", categories=["pc"], audit_log_path="")
 
     def fake_subprocess_run(args, **_kwargs):  # noqa: ANN001 — test shim
@@ -408,6 +428,9 @@ def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest
     from diagnosis.core.ai_triage import ANALYSIS_ONLY_GUARD, synthesize_triage_with_cli
     from diagnosis.core.models import TriageReport
 
+    for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
     report = TriageReport(work_order="WO-AI-2", ticket_id="WO-AI-2", categories=["pc"], audit_log_path="")
 
     seen: dict[str, tuple[str, ...]] = {}
@@ -425,3 +448,73 @@ def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest
     # Full AGENT.md guard travels with the prompt on every engine call
     assert ANALYSIS_ONLY_GUARD.splitlines()[0] in prompt
     assert result["engine"] == "codex" and result["summary"] == "Codex brief"
+
+
+def test_http_engine_call_gemini_pure_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a Gemini key, the agy engine runs pure-httpx (conda-only, no CLI binary needed)."""
+    import httpx
+
+    from diagnosis.core.ai_triage import _http_engine_call
+    from diagnosis.core.config import load_dotenv_file
+    from diagnosis.core.models import TriageReport
+
+    for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("GEMINI_API_KEY=test-gem-key\nAI_GEMINI_MODEL=gemini-test-model\n", encoding="utf-8")
+    monkeypatch.setattr("diagnosis.core.config.DEFAULT_ENV_PATH", env_file)
+    load_dotenv_file(env_file)
+    cfg = get_settings(env_path=env_file)
+
+    report = TriageReport(work_order="WO-AI-3", ticket_id="WO-AI-3", categories=["pc"], audit_log_path="")
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"candidates": [{"content": {"parts": [{"text": "Gemini HTTP brief"}]}}]}
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def post(self, url: str, headers: dict, json: dict) -> FakeResponse:
+            captured["url"] = url
+            captured["headers_key"] = headers.get("x-goog-api-key")
+            captured["body_model_url"] = "gemini-test-model" in url
+            captured["guard_in_prompt"] = "ANALYSIS-ONLY" in json["contents"][0]["parts"][0]["text"]
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    result = _http_engine_call("agy", report, cfg)
+    assert "generativelanguage.googleapis.com" in str(captured["url"])
+    assert captured["headers_key"] == "test-gem-key"
+    assert captured["body_model_url"] is True
+    assert captured["guard_in_prompt"] is True
+    assert result["ok"] if "ok" in result else True
+    assert result["transport"] == "http"
+    assert result["summary"] == "Gemini HTTP brief"
+    assert result["model"] == "gemini-test-model"
+
+
+def test_http_engine_call_requires_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an API key the HTTP engine refuses, leaving CLI fallback in charge."""
+    from diagnosis.core.ai_triage import _http_engine_call
+    from diagnosis.core.models import TriageReport
+
+    for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = get_settings(env_path=tmp_path / "missing.env")
+    report = TriageReport(work_order="WO-AI-4", ticket_id="WO-AI-4", categories=["pc"], audit_log_path="")
+    with pytest.raises(RuntimeError, match="No API key configured"):
+        _http_engine_call("claude", report, cfg)

@@ -47,6 +47,9 @@ class PipelinePayload(BaseModel):
     overall_status: str
     repair_gate_status: str = "DIAGNOSIS_ONLY_NO_CORRECTIONS_UNTIL_TIMELINE_APPROVED"
     estimated_time_to_fix: str = "Pending diagnosis review"
+    diagnosis_scope: str = "both"
+    connection_type: str = "usb"
+    ai_choice: str = "ensemble"
     categories: list[str]
     duration_ms: int
     hardware_findings: list[str] = Field(default_factory=list)
@@ -148,6 +151,7 @@ def build_pipeline_payload(report: TriageReport) -> PipelinePayload:
     note_lines = [
         f"LA TECH DIAGNOSTIC SUMMARY — WO: {report.work_order}",
         f"Status: {report.overall_status.value.upper()} | Platforms: {', '.join(report.categories)} | Time: {report.duration_ms}ms",
+        f"Focus: {report.diagnosis_scope.upper()} | Connection: {report.connection_type} | AI: {report.ai_choice}",
         f"Repair Gate: {report.repair_gate_status}",
         f"Estimated Time to Fix: {report.estimated_time_to_fix}",
     ]
@@ -174,6 +178,9 @@ def build_pipeline_payload(report: TriageReport) -> PipelinePayload:
         overall_status=report.overall_status.value if isinstance(report.overall_status, Severity) else str(report.overall_status),
         repair_gate_status=report.repair_gate_status,
         estimated_time_to_fix=report.estimated_time_to_fix,
+        diagnosis_scope=report.diagnosis_scope,
+        connection_type=report.connection_type,
+        ai_choice=report.ai_choice,
         categories=list(report.categories),
         duration_ms=report.duration_ms,
         hardware_findings=hw,

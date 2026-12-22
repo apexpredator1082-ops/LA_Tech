@@ -13,7 +13,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from diagnosis.core.audit import DEFAULT_LOGS_DIR, AuditLogger, list_recent_tickets, read_audit_entries
+from diagnosis.core.audit import DEFAULT_LOGS_DIR, AuditLogger, list_recent_tickets, read_audit_entries, read_saved_report
+from diagnosis.core.ai_triage import synthesize_triage_ensemble
 from diagnosis.core.config import get_settings
 from diagnosis.core.manuals import search_hardware_manuals
 from diagnosis.core.models import Severity
@@ -243,6 +244,68 @@ def pipeline() -> None:
             border_style="red",
         )
     )
+
+
+@app.command()
+def ai(
+    ticket: str = typer.Argument(..., help="Saved work order / ticket id (e.g. WO-1042)."),
+    engines: Optional[str] = typer.Option(
+        None,
+        "--engines",
+        "-e",
+        help="Comma-separated AI engines (ollama,claude,agy,codex). Defaults to LA_TECH_AI_ENGINES or all configured.",
+    ),
+) -> None:
+    """Fan a saved triage report out to the AI engine ensemble for a technician brief.
+
+    All engines run analysis-only (AGENT.md strict mode) in parallel; a failed
+    engine never blocks the others.
+    """
+    report = read_saved_report(ticket, logs_dir=DEFAULT_LOGS_DIR)
+    if report is None:
+        console.print(f"[bold red]No saved report found for '{ticket}'.[/bold red] Run a triage first.")
+        raise typer.Exit(1)
+    engine_list = [e.strip() for e in engines.split(",") if e.strip()] if engines else None
+    try:
+        result = synthesize_triage_ensemble(report, engines=engine_list)
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(2) from exc
+    for res in result["engines"]:
+        ok = res.get("ok")
+        title = f"{res['engine']} — {res.get('model', '?')} ({res.get('elapsed_ms', '?')} ms)"
+        if ok:
+            console.print(Panel(res["summary"], title=f"[green]✔ {title}[/green]", border_style="green"))
+        else:
+            console.print(Panel(str(res.get("error", "unknown error")), title=f"[red]✘ {title}[/red]", border_style="red"))
+    console.print(f"[bold]Engines answered:[/bold] {', '.join(result['ok_engines']) or 'none'}")
+
+
+@app.command("ai-status")
+def ai_status() -> None:
+    """Show AI ensemble engine readiness and auth paths (API key vs OAuth login) — costs no tokens."""
+    from diagnosis.core.ai_triage import engine_readiness
+
+    table = Table(title="AI Triage Ensemble — Engine Readiness & Auth")
+    table.add_column("Engine", style="bold")
+    table.add_column("Enabled")
+    table.add_column("API Key")
+    table.add_column("CLI Binary")
+    table.add_column("OAuth Login")
+    table.add_column("Model")
+    table.add_column("Ready")
+    for row in engine_readiness(get_settings()):
+        table.add_row(
+            row["engine"] + (" *" if row["enabled"] else ""),
+            "yes" if row["enabled"] else "-",
+            "set" if row["api_key_present"] else "unset",
+            row["cli_binary"] or "missing",
+            {"True": "logged in", "False": "NOT logged in"}.get(str(row["cli_logged_in"]), "?"),
+            str(row.get("model", "-")),
+            "[green]READY[/green]" if row["ready"] else "[red]NOT READY[/red]",
+        )
+    console.print(table)
+    console.print("[dim]* = in LA_TECH_AI_ENGINES. Ready needs either an API key (httpx REST) or an OAuth-logged-in bench agent CLI. Fix with: claude login / codex login / set keys in .env[/dim]")
 
 
 @app.command()

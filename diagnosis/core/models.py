@@ -20,6 +20,7 @@ class Severity(str, Enum):
 
 
 CheckType = Literal["hardware", "software", "safety"]
+DiagnosisScope = Literal["both", "hardware", "software"]
 
 
 SEVERITY_RANK: dict[Severity, int] = {
@@ -72,6 +73,9 @@ class TriageReport(BaseModel):
     qr_payload: str | None = None
     pipeline_status: str = "local_intake_only (pipeline integration pending)"
     categories: list[str]
+    diagnosis_scope: DiagnosisScope = "both"
+    connection_type: str = "usb"
+    ai_choice: str = "ensemble"
     started_at: str = Field(default_factory=utc_now_iso)
     finished_at: str = Field(default_factory=utc_now_iso)
     duration_ms: int = 0

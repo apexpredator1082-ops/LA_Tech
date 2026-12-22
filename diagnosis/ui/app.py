@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
-from diagnosis.core.ai_triage import synthesize_triage_with_ollama
+from diagnosis.core.ai_triage import synthesize_triage_ensemble, synthesize_triage_with_ollama
 from diagnosis.core.audit import DEFAULT_LOGS_DIR, list_recent_tickets, read_audit_entries, read_saved_report
 from diagnosis.core.config import get_settings
 from diagnosis.core.manuals import (
@@ -52,6 +52,9 @@ class TriageRequest(BaseModel):
     source_path: Optional[str] = None
     dest_path: Optional[str] = None
     expected_id: Optional[str] = None
+    diagnosis_scope: str = "both"
+    connection_type: str = "usb"
+    ai_choice: str = "ensemble"
 
 
 @app.get("/api/health")
@@ -121,6 +124,9 @@ def api_triage(req: TriageRequest) -> TriageReport:
         source_path=req.source_path or None,
         dest_path=req.dest_path or None,
         expected_id=req.expected_id or None,
+        diagnosis_scope=req.diagnosis_scope if req.diagnosis_scope in ("both", "hardware", "software") else "both",
+        connection_type=req.connection_type,
+        ai_choice=req.ai_choice,
     )
 
 
@@ -163,17 +169,31 @@ def api_ticket_pipeline_sync(ticket_id: str) -> dict[str, object]:
 
 
 @app.post("/api/tickets/{ticket_id}/ai-summary")
-def api_ticket_ai_summary(ticket_id: str) -> dict[str, object]:
-    """Generate an on-demand hardware/software diagnosis brief via Ollama (.env OLLAMA_API_KEY)."""
+def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) -> dict[str, object]:
+    """Generate an on-demand hardware/software diagnosis brief.
+
+    Fans the saved report out to every configured AI engine (Ollama, Claude, Gemini/agy,
+    optionally Codex) in parallel and returns each engine's brief. `?engines=` overrides,
+    comma-separated.
+    """
     report = read_saved_report(ticket_id, logs_dir=DEFAULT_LOGS_DIR)
     if report is None:
         raise HTTPException(status_code=404, detail=f"No report found for '{ticket_id}'.")
+    requested = [e for e in engines.split(",") if e.strip()] if engines else None
     try:
-        return synthesize_triage_with_ollama(report)
+        if requested is None or len(requested) > 1:
+            result = synthesize_triage_ensemble(report, engines=requested)
+            if not result["ok_engines"]:
+                raise RuntimeError("every engine failed to answer")
+            return result
+        engine = requested[0].strip().lower()
+        if engine == "ollama":
+            return synthesize_triage_with_ollama(report)
+        return synthesize_triage_ensemble(report, engines=[engine])["engines"][0]
     except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Ollama AI summary unavailable ({type(exc).__name__}: {exc}). Check OLLAMA_BASE_URL / OLLAMA_API_KEY in .env.",
+            detail=f"AI summary unavailable ({type(exc).__name__}: {exc}). Check OLLAMA_BASE_URL / OLLAMA_API_KEY and the 'claude'/'agy' bench agents in .env.",
         ) from exc
 
 
@@ -276,7 +296,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     background: var(--panel); color: var(--text); border: 1px solid #d0d5dd;
     border-radius: var(--radius-sm); padding: 10px 12px; font-size: 0.94rem; min-width: 220px; flex: 1;
   }
-  input[type="text"]:focus { outline: 2px solid rgba(193, 56, 58, 0.25); border-color: var(--brand-red); }
+  input[type="text"]:focus, select:focus { outline: 2px solid rgba(193, 56, 58, 0.25); border-color: var(--brand-red); }
+  select {
+    background: var(--panel); color: var(--text); border: 1px solid #d0d5dd;
+    border-radius: var(--radius-sm); padding: 9px 10px; font-size: 0.88rem; width: 100%;
+  }
+  .intake-options {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 12px;
+    padding: 12px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .field-label {
+    display: block; font-size: 0.72rem; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--muted); margin-bottom: 5px;
+  }
   .btn {
     cursor: pointer; border-radius: var(--radius-sm); padding: 10px 15px; font-weight: 700;
     font-size: 0.86rem; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
@@ -424,6 +456,39 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <input id="ticketInput" type="text" placeholder="Scan QR code or enter Work Order # (e.g. WO-1042 or 1042)" autofocus />
         <button type="button" class="btn btn-primary" onclick="lockWorkOrder()">Lock Work Order</button>
         <button type="button" class="btn" onclick="fillTempWorkOrder()">Temp WO</button>
+      </div>
+
+      <div class="intake-options">
+        <div>
+          <label class="field-label" for="focusSelect">Diagnosis Focus (Hardware / Software)</label>
+          <select id="focusSelect">
+            <option value="both" selected>Both (Hardware + Software)</option>
+            <option value="hardware">Hardware Only</option>
+            <option value="software">Software Only</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="connectionSelect">Connection Type</label>
+          <select id="connectionSelect">
+            <option value="usb" selected>USB / Direct Cable</option>
+            <option value="usb-c-dfu">USB-C / Thunderbolt (DFU / Target Disk)</option>
+            <option value="uart-ttl">UART Serial (3.3V TTL / PS5)</option>
+            <option value="sata-nvme-dock">SATA / NVMe Dock / Disk Image</option>
+            <option value="local-host">Local Bench Host</option>
+            <option value="wireless-lan">Wireless / Shop LAN</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="aiChoiceSelect">AI Choice</label>
+          <select id="aiChoiceSelect">
+            <option value="ensemble" selected>Ensemble (Ollama + Claude + Gemini)</option>
+            <option value="ollama">Ollama Only</option>
+            <option value="claude">Claude Only</option>
+            <option value="agy">Gemini (AGY) Only</option>
+            <option value="codex">Codex (Read-Only Sandbox)</option>
+            <option value="none">None (Deterministic Only)</option>
+          </select>
+        </div>
       </div>
 
       <div id="woBanner" class="wo-banner">
@@ -703,7 +768,9 @@ function renderReport(report) {
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
       <div>
         <strong>Work Order:</strong> ${escapeHtml(report.work_order || report.ticket_id)}
-        <span style="color:var(--muted); font-size:0.8rem; margin-left:8px;">Pipeline: ${escapeHtml(report.pipeline_status || 'pending')}</span>
+        <span style="color:var(--muted); font-size:0.8rem; margin-left:8px;">Focus: ${escapeHtml((report.diagnosis_scope || 'both').toUpperCase())}</span>
+        <span style="color:var(--muted); font-size:0.8rem; margin-left:8px;">Conn: ${escapeHtml(report.connection_type || 'usb')}</span>
+        <span style="color:var(--muted); font-size:0.8rem; margin-left:8px;">AI: ${escapeHtml(report.ai_choice || 'ensemble')}</span>
       </div>
       <span class="${badgeClass(report.overall_status)}">${escapeHtml(report.overall_status)}</span>
     </div>
@@ -712,7 +779,7 @@ function renderReport(report) {
       <strong>Estimated Time to Fix:</strong> ${escapeHtml(report.estimated_time_to_fix || 'Pending review')}
     </div>
     <div class="action-bar">
-      <button type="button" class="btn btn-primary btn-sm" onclick="runAiSummary()">AI Summary (Ollama)</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="runAiSummary()">AI Summary (Ensemble: Ollama + Claude + agy)</button>
       <button type="button" class="btn btn-dark btn-sm" onclick="copyTechNotes()">Copy Tech Notes</button>
       <button type="button" class="btn btn-sm" onclick="previewPipelineSync()">Pipeline Sync</button>
       <button type="button" class="btn btn-sm" onclick="toggleAuditLog()">View Audit Log</button>
@@ -758,6 +825,9 @@ async function runDiagnosis(targets, btn) {
       source_path: document.getElementById('sourceInput').value.trim() || null,
       dest_path: document.getElementById('destInput').value.trim() || null,
       expected_id: document.getElementById('expectedIdInput').value.trim() || null,
+      diagnosis_scope: document.getElementById('focusSelect').value,
+      connection_type: document.getElementById('connectionSelect').value,
+      ai_choice: document.getElementById('aiChoiceSelect').value,
     };
     const res = await fetch('/api/triage', {
       method: 'POST',
@@ -783,15 +853,32 @@ async function runDiagnosis(targets, btn) {
 async function runAiSummary() {
   if (!currentReport) return;
   const slot = document.getElementById('aiSummarySlot');
-  slot.innerHTML = '<div class="ai-box">Generating fast Ollama hardware/software diagnosis brief...</div>';
+  const aiChoice = document.getElementById('aiChoiceSelect').value || currentReport.ai_choice || 'ensemble';
+  if (aiChoice === 'none') {
+    slot.innerHTML = '<div class="ai-box">AI Choice is set to <strong>None (Deterministic Only)</strong>. Pick an AI engine above to run an advisory brief.</div>';
+    return;
+  }
+  const querySuffix = aiChoice === 'ensemble' ? '' : '?engines=' + encodeURIComponent(aiChoice);
+  slot.innerHTML = `<div class="ai-box">Running analysis-only AI brief (${escapeHtml(aiChoice)})...</div>`;
   try {
-    const res = await fetch('/api/tickets/' + encodeURIComponent(currentReport.ticket_id) + '/ai-summary', { method: 'POST' });
+    const res = await fetch('/api/tickets/' + encodeURIComponent(currentReport.ticket_id) + '/ai-summary' + querySuffix, { method: 'POST' });
     const data = await res.json();
     if (!res.ok) {
       slot.innerHTML = `<div class="ai-box">AI Summary unavailable: ${escapeHtml(data.detail || 'error')}</div>`;
       return;
     }
-    slot.innerHTML = `<div class="ai-box"><strong>Ollama AI Bench Brief (${escapeHtml(data.model)})</strong>\n\n${escapeHtml(data.summary)}</div>`;
+    if (data.engines) {
+      const panels = data.engines.map(entry => {
+        const head = entry.ok
+          ? `<strong style="color:#34A853">✔ ${escapeHtml(entry.engine)} — ${escapeHtml(entry.model)} (${entry.elapsed_ms} ms)</strong>`
+          : `<strong style="color:#C1383A">✘ ${escapeHtml(entry.engine)} — ${escapeHtml(String(entry.error || 'unavailable'))}</strong>`;
+        const body = entry.ok ? `\\n\\n${escapeHtml(entry.summary)}` : '';
+        return `<div class="ai-box">${head}${body}</div>`;
+      }).join('\\n');
+      slot.innerHTML = `<div class="ai-box"><strong>AI Triage Ensemble</strong> — engines answered: ${escapeHtml(data.ok_engines.join(', ') || 'none')}</div>\\n${panels}`;
+    } else {
+      slot.innerHTML = `<div class="ai-box"><strong>${escapeHtml(data.engine || 'Ollama')} AI Bench Brief (${escapeHtml(data.model)})</strong>\\n\\n${escapeHtml(data.summary)}</div>`;
+    }
   } catch (e) {
     slot.innerHTML = `<div class="ai-box">AI Summary request failed: ${escapeHtml(e)}</div>`;
   }
