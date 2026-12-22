@@ -278,7 +278,13 @@ def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.
     assert "PS5Guys" in home.text
     assert "iOS (iPhone / iPad)" in home.text
     assert "macOS (Mac)" in home.text
-    assert "PS5 / Console" in home.text
+    assert "PS5" in home.text
+    assert "PS4 (Slim / Pro)" in home.text
+    assert "Xbox (One / Series)" in home.text
+    assert "Nintendo Switch" in home.text
+    assert "Steam Deck" in home.text
+    assert "Oculus / Meta Quest VR" in home.text
+    assert "Samsung (Galaxy)" in home.text
     assert "Lock Work Order" in home.text
     assert "Pull Manuals" in home.text
     assert 'id="focusSelect"' in home.text
@@ -380,7 +386,7 @@ def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: p
     """The AI ensemble runs CLI bench agents in parallel and isolates engine failures."""
     import subprocess as subprocess_module
 
-    from diagnosis.core.ai_triage import synthesize_triage_ensemble
+    from diagnosis.backend.ai_triage import synthesize_triage_ensemble
     from diagnosis.core.models import TriageReport
 
     # Pin to CLI-transport mode: no HTTP API keys in scope
@@ -402,8 +408,8 @@ def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: p
         captured_argv[args[0]] = tuple(args)
         return fake_subprocess_run(args, **kwargs)
 
-    monkeypatch.setattr("diagnosis.core.ai_triage.subprocess.run", spy_run)
-    monkeypatch.setattr("diagnosis.core.ai_triage.synthesize_triage_with_ollama", None)  # unused with these engines
+    monkeypatch.setattr("diagnosis.backend.ai_triage.subprocess.run", spy_run)
+    monkeypatch.setattr("diagnosis.backend.ai_triage.synthesize_triage_with_ollama", None)  # unused with these engines
 
     result = synthesize_triage_ensemble(report, engines=("claude", "agy"))
 
@@ -425,7 +431,7 @@ def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest
     """The codex engine must invoke codex in its read-only sandbox for AGENT.md compliance."""
     import subprocess as subprocess_module
 
-    from diagnosis.core.ai_triage import ANALYSIS_ONLY_GUARD, synthesize_triage_with_cli
+    from diagnosis.backend.ai_triage import ANALYSIS_ONLY_GUARD, synthesize_triage_with_cli
     from diagnosis.core.models import TriageReport
 
     for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
@@ -439,7 +445,7 @@ def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest
         seen["argv"] = tuple(args)
         return subprocess_module.CompletedProcess(args, 0, "Codex brief\n", "")
 
-    monkeypatch.setattr("diagnosis.core.ai_triage.subprocess.run", fake_run)
+    monkeypatch.setattr("diagnosis.backend.ai_triage.subprocess.run", fake_run)
     result = synthesize_triage_with_cli("codex", report)
     argv = seen["argv"]
     assert argv[0] == "codex" and "read-only" in argv
@@ -454,7 +460,7 @@ def test_http_engine_call_gemini_pure_python(tmp_path: Path, monkeypatch: pytest
     """With a Gemini key, the agy engine runs pure-httpx (conda-only, no CLI binary needed)."""
     import httpx
 
-    from diagnosis.core.ai_triage import _http_engine_call
+    from diagnosis.backend.ai_triage import _http_engine_call
     from diagnosis.core.config import load_dotenv_file
     from diagnosis.core.models import TriageReport
 
@@ -509,7 +515,7 @@ def test_http_engine_call_gemini_pure_python(tmp_path: Path, monkeypatch: pytest
 
 def test_http_engine_call_requires_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Without an API key the HTTP engine refuses, leaving CLI fallback in charge."""
-    from diagnosis.core.ai_triage import _http_engine_call
+    from diagnosis.backend.ai_triage import _http_engine_call
     from diagnosis.core.models import TriageReport
 
     for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
