@@ -1,0 +1,20 @@
+# Drop into /etc/systemd/system/ollama.service.d/override.conf on the RX 7900 XTX Central Node (HITL)
+# Then run: sudo systemctl daemon-reload && sudo systemctl restart ollama
+[Service]
+# Expose local Ollama GPU server to shop LAN bench nodes (restrict port 11434 to shop LAN subnet via firewall)
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+
+# AMD RX 7900 XTX (RDNA 3 / gfx1100) ROCm tuning
+Environment="HSA_OVERRIDE_GFX_VERSION=11.0.0"
+Environment="ROCR_VISIBLE_DEVICES=0"
+
+# 24 GB VRAM concurrency & KV-cache efficiency for multi-bench DeepSeek (deepseek-r1:14b / deepseek-r1:32b)
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+Environment="OLLAMA_NUM_PARALLEL=4"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
+Environment="OLLAMA_KEEP_ALIVE=30m"
+Environment="OLLAMA_CONTEXT_LENGTH=16384"
+
+# Optional: point to dedicated fast NVMe partition for instant model loads
+#Environment="OLLAMA_MODELS=/mnt/nvme_fast/ollama_models"

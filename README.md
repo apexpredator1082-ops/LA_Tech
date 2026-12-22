@@ -49,3 +49,10 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
 
 ## Safety Protocol
 All operations enforce [AGENT.md](AGENT.md): read-only default, zero destructive commands, 1.5x destination space HALT rule for data recovery, I/O error HALT triggers, and fsynced JSONL audit logs in `diagnosis/logs/`.
+
+## Central RX 7900 XTX Node + Parallel MacBook Apple Node
+- **Central Shop Node (AMD Ryzen + RX 7900 XTX 24 GB + 64 GB RAM + NVMe/SSD):**
+  - Copy `scripts/ollama-7900xtx-override.conf.template` to `/etc/systemd/system/ollama.service.d/override.conf` (HITL), reload `ollama`, and run `ollama pull deepseek-r1:14b` (daily) / `ollama pull deepseek-r1:32b` (deep RCA).
+  - Keep the NVMe/SSD Data Recovery staging vault quarantined off SMB/NFS shares and desktop indexers (`>= 1.5x` source volume free space).
+- **Parallel MacBook Apple Node (macOS) & Satellite Benches:**
+  - Run `./scripts/setup_shop_node.sh` (plus `brew install libimobiledevice` on macOS) and set `OLLAMA_BASE_URL=http://<CENTRAL_7900XTX_IP>:11434` and `OLLAMA_MODEL=deepseek-r1:14b` in `.env` so every bench shares the 7900 XTX GPU over LAN.
