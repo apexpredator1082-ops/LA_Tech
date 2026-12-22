@@ -20,6 +20,21 @@ UART_BRIDGE_SIGNATURES: tuple[tuple[str, str], ...] = (
 )
 
 
+def read_uart_passive(port: str, baud: int = 115200, listen_seconds: float = 0.8) -> tuple[str | None, str | None]:
+    """Passively listen on a 3.3V UART port (RX only — zero bytes transmitted)."""
+    try:
+        import serial  # type: ignore[import-not-found]
+    except ImportError:
+        return None, "pyserial not installed"
+    try:
+        with serial.Serial(port=port, baudrate=baud, timeout=listen_seconds) as ser:
+            raw = ser.read(4096)
+        text = raw.decode("utf-8", errors="replace").strip() if raw else ""
+        return text, None
+    except OSError as exc:
+        return None, str(exc)
+
+
 def run_ps5_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     """Run read-only PS5 bench readiness & UART/USB detection checks."""
     checks: list[DiagnosticCheck] = []
@@ -56,6 +71,7 @@ def run_ps5_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             pass
 
     if serial_ports or detected_bridges:
+        uart_sample, uart_note = read_uart_passive(serial_ports[0]) if serial_ports else (None, None)
         checks.append(
             DiagnosticCheck(
                 name="ps5_uart_adapter",
@@ -67,6 +83,8 @@ def run_ps5_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                     "serial_ports": serial_ports,
                     "usb_uart_bridges": detected_bridges,
                     "baud_rate": 115200,
+                    "passive_rx_sample": uart_sample[:500] if uart_sample else "",
+                    "passive_rx_note": uart_note,
                     "read_only_command_hint": f"screen {serial_ports[0]} 115200" if serial_ports else "Connect UART TX/RX/GND (3.3V) and run read-only errlog dump",
                 },
             )

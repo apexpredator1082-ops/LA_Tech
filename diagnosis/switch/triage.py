@@ -20,10 +20,11 @@ SIGNATURES: tuple[tuple[str, str, str], ...] = (
 
 
 def _sysfs_usb_devices() -> list[dict[str, str]]:
-    """Enumerate USB devices read-only from sysfs (no lsusb binary required)."""
+    """Enumerate top-level USB devices read-only from sysfs (no lsusb binary required)."""
     devices: list[dict[str, str]] = []
-    for dev_path in glob.glob("/sys/bus/usb/devices/*:*"):
-        if dev_path.endswith(":*:"):  # interface entries, not devices
+    for dev_path in glob.glob("/sys/bus/usb/devices/*"):
+        name = dev_path.rsplit("/", 1)[-1]
+        if ":" in name:  # USB interface entries (e.g. 1-1:1.0) do not hold idVendor/idProduct
             continue
         try:
             with open(f"{dev_path}/idVendor", "r", encoding="utf-8", errors="ignore") as fh:
@@ -40,7 +41,7 @@ def _sysfs_usb_devices() -> list[dict[str, str]]:
                 pass
             devices.append(
                 {
-                    "path": dev_path.rsplit("/", 1)[-1],
+                    "path": name,
                     "vid": vendor,
                     "pid": product,
                     "sig": f"{vendor.lower()}:{product.lower()}",

@@ -251,6 +251,45 @@ def _check_ai_and_hw_stack(ollama_listening: bool) -> DiagnosticCheck:
     )
 
 
+def _check_pc_smart(blk_chk: DiagnosticCheck | None, audit: AuditLogger) -> DiagnosticCheck | None:
+    smart_bin = shutil.which("smartctl")
+    if not smart_bin or blk_chk is None or blk_chk.status != Severity.OK:
+        return None
+    devs = (blk_chk.details or {}).get("blockdevices") or []
+    results: list[dict[str, str]] = []
+    worst = Severity.OK
+    for dev in devs[:4]:
+        if dev.get("type") != "disk":
+            continue
+        path = f"/dev/{dev.get('name')}"
+        try:
+            res = run_readonly([smart_bin, "-H", path], audit=audit, category=CATEGORY, target_path=path, timeout=4)
+        except (CommandTimeoutError, OSError):
+            continue
+        out = f"{res.stdout}\n{res.stderr}".strip()
+        if "FAILED" in out.upper():
+            worst = Severity.CRITICAL
+            state = "FAILED"
+        elif "PASSED" in out.upper() or "OK" in out.upper():
+            state = "PASSED"
+        else:
+            state = f"restricted (exit {res.exit_code})"
+        results.append({"path": path, "smart_health": state})
+    if not results:
+        return None
+    return DiagnosticCheck(
+        name="pc_drive_smart",
+        category=CATEGORY,
+        check_type="hardware",
+        status=worst,
+        summary="; ".join(f"{r['path']}: {r['smart_health']}" for r in results),
+        details={"drives": results},
+        recommendation="Drive SMART health FAILED — stop and route to data_recovery imaging immediately."
+        if worst == Severity.CRITICAL
+        else None,
+    )
+
+
 def run_pc_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     """Run rapid read-only PC / Linux host diagnostics."""
     checks: list[DiagnosticCheck] = [_check_os_identity(audit)]
@@ -283,6 +322,7 @@ def run_pc_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             checks.append(thermal_chk)
         checks.append(_check_filesystems(audit))
 
+        blk_chk: DiagnosticCheck | None = None
         try:
             blk_chk = _parse_lsblk_result(f_blk.result())
             if blk_chk is not None:
@@ -297,6 +337,9 @@ def run_pc_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                     summary=f"lsblk inspection note: {exc}",
                 )
             )
+        smart_chk = _check_pc_smart(blk_chk, audit)
+        if smart_chk is not None:
+            checks.append(smart_chk)
 
         try:
             usb_res = f_usb.result()

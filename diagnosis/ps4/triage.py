@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
 from diagnosis.core.safety import CommandResult, CommandTimeoutError, run_readonly
+from diagnosis.ps5.triage import read_uart_passive
 
 CATEGORY = "ps4"
 
@@ -75,6 +76,44 @@ def _parse_sata_drives(blk_res: CommandResult | None) -> list[dict[str, object]]
     ]
 
 
+def _check_smart_health(drives: list[dict[str, object]], audit: AuditLogger) -> DiagnosticCheck | None:
+    smart_bin = shutil.which("smartctl")
+    if not smart_bin or not drives:
+        return None
+    results: list[dict[str, str]] = []
+    worst = Severity.OK
+    for drv in drives[:3]:
+        path = str(drv.get("path") or "")
+        if not path.startswith("/dev/"):
+            continue
+        try:
+            res = run_readonly([smart_bin, "-H", path], audit=audit, category=CATEGORY, target_path=path, timeout=4)
+        except (CommandTimeoutError, OSError):
+            continue
+        out = f"{res.stdout}\n{res.stderr}".strip()
+        if "FAILED" in out.upper():
+            worst = Severity.CRITICAL
+            state = "FAILED"
+        elif "PASSED" in out.upper() or "OK" in out.upper():
+            state = "PASSED"
+        else:
+            state = f"unavailable (exit {res.exit_code})"
+        results.append({"path": path, "smart_health": state})
+    if not results:
+        return None
+    return DiagnosticCheck(
+        name="ps4_drive_smart",
+        category=CATEGORY,
+        check_type="hardware",
+        status=worst,
+        summary="; ".join(f"{r['path']}: {r['smart_health']}" for r in results),
+        details={"drives": results},
+        recommendation="SMART health FAILED on docked drive — route to data_recovery before replacing with a 2.5\" SSD."
+        if worst == Severity.CRITICAL
+        else None,
+    )
+
+
 def run_ps4_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     """Run read-only PS4 / Slim / Pro bench readiness & UART/USB/SATA inspection."""
     serial_ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
@@ -94,6 +133,7 @@ def run_ps4_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
 
     detected_bridges, sony_usb = _parse_usb_lines(usb_res)
     uart_ready = bool(serial_ports or detected_bridges)
+    uart_sample, uart_note = read_uart_passive(serial_ports[0]) if serial_ports else (None, None)
     uart_check = (
         DiagnosticCheck(
             name="ps4_uart_adapter",
@@ -101,7 +141,13 @@ def run_ps4_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             check_type="hardware",
             status=Severity.OK,
             summary=f"UART bench adapter ready: {', '.join(serial_ports) or detected_bridges[0]['adapter']} (115200 8N1 read-only)",
-            details={"serial_ports": serial_ports, "usb_uart_bridges": detected_bridges, "baud_rate": 115200},
+            details={
+                "serial_ports": serial_ports,
+                "usb_uart_bridges": detected_bridges,
+                "baud_rate": 115200,
+                "passive_rx_sample": uart_sample[:500] if uart_sample else "",
+                "passive_rx_note": uart_note,
+            },
         )
         if uart_ready
         else DiagnosticCheck(
@@ -130,4 +176,8 @@ def run_ps4_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
         },
         recommendation="Use Hardware Replacement Manuals for 'PlayStation 4 HDMI', 'PlayStation 4 hard drive', or 'PlayStation 4 thermal paste'.",
     )
-    return [uart_check, storage_check]
+    out_checks = [uart_check, storage_check]
+    smart_chk = _check_smart_health(sata_drives, audit)
+    if smart_chk is not None:
+        out_checks.append(smart_chk)
+    return out_checks

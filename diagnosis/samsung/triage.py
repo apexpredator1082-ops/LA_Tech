@@ -8,8 +8,37 @@ from concurrent.futures import ThreadPoolExecutor
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
 from diagnosis.core.safety import run_readonly
+from diagnosis.switch.triage import _sysfs_usb_devices
 
 CATEGORY = "samsung"
+SAMSUNG_VID = "04e8"
+ODIN_PIDS = {"685d", "6601"}
+
+
+def _check_samsung_usb_odin() -> DiagnosticCheck | None:
+    """Detect Samsung USB endpoints (including Download/Odin mode) read-only via sysfs."""
+    sam_devs = [d for d in _sysfs_usb_devices() if d.get("vid", "").lower() == SAMSUNG_VID]
+    if not sam_devs:
+        return None
+    odin_hits = [d for d in sam_devs if d.get("pid", "").lower() in ODIN_PIDS]
+    if odin_hits:
+        return DiagnosticCheck(
+            name="samsung_odin_mode",
+            category=CATEGORY,
+            check_type="software",
+            status=Severity.WARN,
+            summary=f"Samsung device detected in Download / Odin mode ({odin_hits[0]['sig']}).",
+            details={"odin_devices": odin_hits},
+            recommendation="Device is in Download/Odin mode (failed boot or stuck volume key) — do NOT flash without explicit HITL customer approval.",
+        )
+    return DiagnosticCheck(
+        name="samsung_usb_bus",
+        category=CATEGORY,
+        check_type="hardware",
+        status=Severity.OK,
+        summary=f"Detected {len(sam_devs)} Samsung USB endpoint(s) on bench bus.",
+        details={"usb_devices": sam_devs},
+    )
 
 
 def _adb_tool(cmd: list[str], audit: AuditLogger, timeout: int = 5) -> tuple[bool, str, str]:
@@ -176,4 +205,7 @@ def run_samsung_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     ]
     for serial in devices:
         checks.extend(_inspect_samsung_device(adb_bin, serial, audit))
+    usb_chk = _check_samsung_usb_odin()
+    if usb_chk is not None:
+        checks.append(usb_chk)
     return checks
