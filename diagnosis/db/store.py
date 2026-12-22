@@ -204,13 +204,56 @@ class DiagnosisDB:
 
 _DB_CACHE: dict[Path, "DiagnosisDB"] = {}
 _DB_CACHE_LOCK = threading.Lock()
+_PG_DB: Any = None
+_PG_TRIED = False
 
 
-def get_db(logs_dir: Path | None = None) -> DiagnosisDB:
-    """Return a cached DiagnosisDB instance stored in the active logs directory.
+def _get_pg_db(dsn: str) -> "PostgresDB | None":
+    """Return a cached PostgresDB if the DSN is set and reachable, else None."""
+    global _PG_DB, _PG_TRIED
+    if _PG_DB is not None:
+        return _PG_DB
+    if _PG_TRIED:
+        return None
+    _PG_TRIED = True
+    try:
+        from diagnosis.db.pg_store import PostgresDB
 
-    One instance per resolved db_path (schema init runs once per database, not per call).
+        _PG_DB = PostgresDB(dsn)  # validates connectivity + schema up front
+        return _PG_DB
+    except Exception as exc:
+        import sys
+
+        print(
+            f"[la-tech] PostgreSQL store unavailable ({type(exc).__name__}: {exc}); "
+            "falling back to SQLite.",
+            file=sys.stderr,
+        )
+        return None
+
+
+def get_db(logs_dir: Path | None = None) -> "DiagnosisDB | PostgresDB":
+    """Return the configured store: PostgreSQL when LA_TECH_PG_DSN is set and
+    reachable, otherwise the local SQLite store (one cached instance per path).
+
+    PostgreSQL wins when configured — the shop-designated DSN (port 5199) is the
+    bench's primary work-order database; SQLite remains the zero-config fallback.
     """
+    try:
+        from diagnosis.core.config import get_settings
+
+        dsn = get_settings().pg_dsn
+    except Exception:
+        dsn = ""
+    if dsn:
+        pg = _get_pg_db(dsn)
+        if pg is not None:
+            return pg
+    return _get_sqlite_db(logs_dir)
+
+
+def _get_sqlite_db(logs_dir: Path | None = None) -> DiagnosisDB:
+    """Cached SQLite store instance per resolved db_path."""
     base = Path(logs_dir).resolve() if logs_dir is not None else DEFAULT_LOGS_DIR
     db_path = base / "la_tech.db"
     with _DB_CACHE_LOCK:

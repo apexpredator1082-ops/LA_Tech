@@ -316,7 +316,7 @@ def ai_status() -> None:
 @app.command()
 def serve(
     host: Optional[str] = typer.Option(None, "--host", help="Bind host (defaults to LA_TECH_HOST or 127.0.0.1)."),
-    port: Optional[int] = typer.Option(None, "--port", "-p", help="HTTP port (defaults to LA_TECH_PORT or 8770)."),
+    port: Optional[int] = typer.Option(None, "--port", "-p", help="HTTP port (defaults to LA_TECH_PORT or 9110)."),
 ) -> None:
     """Launch the LA Tech rapid-intake Web UI."""
     settings = get_settings()

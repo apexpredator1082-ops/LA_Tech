@@ -2,6 +2,8 @@
 
 Standalone, strictly **read-only** bench intake & diagnostic console for **iOS (iPhone/iPad), macOS, Android, Samsung (Galaxy/Knox), PC, PS4, PS5, Nintendo Switch, Oculus/Meta Quest VR, Steam Deck, Xbox, and Data Recovery** — governed by [AGENT.md](AGENT.md) and scoped `AGENT.md` playbooks in every subdirectory.
 
+**Port conventions (shop-designated):** Bench UI `9110` · PostgreSQL `5199` · Ollama `11434`.
+
 ## Shop Node Quickstart (Debian Trixie / Cinnamon)
 
 ```bash
@@ -15,12 +17,12 @@ cd LA_TECH
 Then edit `.env` (gitignored) to add your AI keys (`OLLAMA_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` — or point `OLLAMA_BASE_URL` to a local Ollama instance), and **double-click `LA Tech Bench Diagnosis`** on your desktop — or launch from terminal:
 
 ```bash
-./diagnosis/la-diag serve --host 127.0.0.1 --port 8770
+./diagnosis/la-diag serve --host 127.0.0.1 --port 9110
 # Or expose on shop LAN:
-./diagnosis/la-diag serve --host 0.0.0.0 --port 8770
+./diagnosis/la-diag serve --host 0.0.0.0 --port 9110
 ```
 
-Open `http://127.0.0.1:8770` in any browser on the bench. The default port is `8770` (change via `LA_TECH_PORT` in `.env`).
+Open `http://127.0.0.1:9110` in any browser on the bench. The default port is `9110` (change via `LA_TECH_PORT` in `.env`).
 
 ### LAN Security (required for `--host 0.0.0.0`)
 When the bench console is bound to the shop LAN, set a bearer token in `.env` so only your bench tablets/workstations can reach the API (and the customer data in it):
@@ -30,7 +32,7 @@ When the bench console is bound to the shop LAN, set a bearer token in `.env` so
 LA_TECH_AUTH_TOKEN=<long-random-string>
 ```
 
-Clients authenticate with `Authorization: Bearer <token>` (curl/API callers) or once via `http://<bench-ip>:8770/?token=<token>` (browser pins it in `localStorage`). Without a token set, localhost-only deployments run open as before. `/api/health` always stays open for liveness probes.
+Clients authenticate with `Authorization: Bearer <token>` (curl/API callers) or once via `http://<bench-ip>:9110/?token=<token>` (browser pins it in `localStorage`). Without a token set, localhost-only deployments run open as before. `/api/health` always stays open for liveness probes.
 
 ### Optional `systemd` Boot Service (HITL)
 ```bash
@@ -46,11 +48,11 @@ This writes `scripts/la-tech-diagnosis.service` locally and prints the exact `su
    - Click **AI Summary** for the ensemble technician brief (Ollama + Claude + Gemini; engine failures are isolated, never blocking).
    - Click **Copy Tech Notes** to paste straight into the company pipeline (or preview **Pipeline Sync**).
    - Click **Pull Manuals** (or auto-suggested part chips) for step-by-step iFixit replacement guides, OEM manuals, and local PDFs in `diagnosis/manuals/`.
-   - Inspect the immutable JSONL trail via **View Audit Log** or print via **Print Intake Sheet**. Every run is also stored in SQLite (`diagnosis/logs/la_tech.db`, perms `0600`) — searchable via **Search Work Orders**.
+   - Inspect the immutable JSONL trail via **View Audit Log** or print via **Print Intake Sheet**. Every run is also stored in the work-order database — **PostgreSQL on port 5199** when `LA_TECH_PG_DSN` is set in `.env` (primary), with local SQLite (`diagnosis/logs/la_tech.db`, perms `0600`) as automatic fallback — searchable via **Search Work Orders**.
 
 ## CLI Quick Reference
 ```bash
-./diagnosis/la-diag serve --host 0.0.0.0 --port 8770    # Web UI
+./diagnosis/la-diag serve --host 0.0.0.0 --port 9110    # Web UI
 ./diagnosis/la-diag tools                               # tool/endpoint readiness
 ./diagnosis/la-diag triage --target pc,macos --work-order WO-1042
 ./diagnosis/la-diag manuals "iPhone 15 Pro battery"
@@ -69,6 +71,6 @@ All operations enforce [AGENT.md](AGENT.md): read-only default, zero destructive
 - **Central Shop Node (AMD Ryzen + RX 7900 XTX 24 GB + 64 GB RAM + NVMe/SSD):**
   - Copy `scripts/ollama-7900xtx-override.conf.template` to `/etc/systemd/system/ollama.service.d/override.conf` (HITL), reload `ollama`, and run `ollama pull deepseek-r1:14b` (daily) / `ollama pull deepseek-r1:32b` (deep RCA).
   - Keep the NVMe/SSD Data Recovery staging vault quarantined off SMB/NFS shares and desktop indexers (`>= 1.5x` source volume free space).
-  - Serves the bench UI on `:8770` — set `LA_TECH_AUTH_TOKEN` in `.env` (see LAN Security above).
+  - Serves the bench UI on `:9110` — set `LA_TECH_AUTH_TOKEN` in `.env` (see LAN Security above).
 - **Parallel MacBook Apple Node (macOS) & Satellite Benches:**
   - Run `./scripts/setup_shop_node.sh` (plus `brew install libimobiledevice` on macOS) and set `OLLAMA_BASE_URL=http://<CENTRAL_7900XTX_IP>:11434` and `OLLAMA_MODEL=deepseek-r1:14b` in `.env` so every bench shares the 7900 XTX GPU over LAN.

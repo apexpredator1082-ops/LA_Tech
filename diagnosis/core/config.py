@@ -58,6 +58,7 @@ class Settings:
     ai_claude_model: str
     ai_gemini_model: str
     ai_openai_model: str
+    pg_dsn: str
 
     @property
     def ollama_configured(self) -> bool:
@@ -72,11 +73,11 @@ def get_settings(env_path: Path = DEFAULT_ENV_PATH) -> Settings:
     manuals_dir = DIAGNOSIS_ROOT / "manuals"
     manuals_cache_dir = logs_dir / "manuals_cache"
 
-    port_raw = os.environ.get("LA_TECH_PORT", "8770").strip()
+    port_raw = os.environ.get("LA_TECH_PORT", "9110").strip()
     try:
         port = int(port_raw)
     except ValueError:
-        port = 8770
+        port = 9110
 
     timeout_raw = os.environ.get("OLLAMA_TIMEOUT_SECONDS", "25").strip()
     try:
@@ -125,6 +126,9 @@ def get_settings(env_path: Path = DEFAULT_ENV_PATH) -> Settings:
     gemini_model = os.environ.get("AI_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
     openai_model = os.environ.get("AI_OPENAI_MODEL", "").strip() or "gpt-4o-mini"
 
+    # PostgreSQL work-order store (shop default port 5199; port always from DSN).
+    pg_dsn = os.environ.get("LA_TECH_PG_DSN", "").strip()
+
     return Settings(
         repo_root=REPO_ROOT,
         logs_dir=logs_dir,
@@ -145,4 +149,5 @@ def get_settings(env_path: Path = DEFAULT_ENV_PATH) -> Settings:
         ai_claude_model=claude_model,
         ai_gemini_model=gemini_model,
         ai_openai_model=openai_model,
+        pg_dsn=pg_dsn,
     )

@@ -31,7 +31,7 @@ case "${STATE}" in
     IP="$(tailscale ip -4 2>/dev/null | head -1)"
     HOST="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("Self",{}).get("HostName","?"))' 2>/dev/null || echo "?")"
     echo "Already connected: ${HOST} (${IP})"
-    echo "Bench UI over tailnet: http://${IP}:8770"
+    echo "Bench UI over tailnet: http://${IP}:9110"
     ;;
   NeedsLogin|Starting|"Unknown")
     if [[ -z "${AUTH_KEY}" ]]; then

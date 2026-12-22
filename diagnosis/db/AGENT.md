@@ -1,11 +1,29 @@
-# LA Tech Subagent Playbook — SQLite Database Layer
+# LA Tech // PS5Guys Bench Database — AGENT.md (STRICT)
 
-- **Parent Protocol:** `../../AGENT.md`
-- **Scope:** `diagnosis/db/` — standalone zero-dependency SQLite SQL database (`schema.sql`, `store.py`) indexing work orders, triage runs, diagnostic checks, AI briefs, and audit events at `diagnosis/logs/la_tech.db`.
-- **Compliance:** STRICT (Append-Only & Zero-Destruction Mandate).
+This directory holds the **standalone bench work-order database** layer. Strictly
+append-only for triage data: never UPDATE or DELETE triage history.
 
-## Guardrails
-1. Use parameterized SQL queries exclusively (`?` placeholders) — never string-interpolate user input into SQL.
-2. Only `INSERT` / `UPSERT` intake records — never run `DROP TABLE`, `TRUNCATE`, or broad `DELETE` against production shop databases.
-3. Keep `*.db`, `*.db-wal`, and `*.db-shm` gitignored so customer work-order data is never committed.
-4. Keep `schema.sql` ANSI-SQL compatible for clean future migration to PostgreSQL if centralized across shops.
+## Mandates
+
+1. **PostgreSQL primary, SQLite fallback.** When `LA_TECH_PG_DSN` is set (shop
+   convention: port **5199** — e.g.
+   `postgresql://la_tech_app:<pw>@<host>:5199/la_tech`), `db/store.py:get_db()`
+   returns the PostgreSQL store (`pg_store.py`). When the DSN is unset or the
+   server is unreachable, it silently falls back to local SQLite
+   (`la_tech.db`, perms `0600`). Both stores implement the identical interface:
+   `save_triage_report`, `save_ai_brief`, `search_work_orders`, `get_stats`.
+2. **Parameterized queries only.** `%s` (pg) / `?` (sqlite) placeholders — never
+   f-string or concatenate user input into SQL.
+3. **Schema drift:** `schema.sql` (SQLite) and `PG_SCHEMA` (pg_store.py) must
+   stay column-compatible. Add new columns to BOTH or neither.
+4. **No secrets in this layer.** Credentials arrive via `LA_TECH_PG_DSN` from
+   `.env` (gitignored). Never hardcode passwords here.
+5. **UI/CLI/runner call `get_db()` only** — they must not import pg_store or
+   construct stores directly.
+
+## Port conventions (shop-designated, avoid conflicts on any box)
+
+| Service     | Port | Env var          |
+|-------------|------|------------------|
+| Bench UI    | 9110 | `LA_TECH_PORT`   |
+| PostgreSQL  | 5199 | `LA_TECH_PG_DSN` |

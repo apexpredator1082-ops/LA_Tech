@@ -14,7 +14,7 @@ if [[ -f "${REPO_ROOT}/.env" ]]; then
 fi
 
 BIND_HOST="${LA_TECH_HOST:-127.0.0.1}"
-BIND_PORT="${LA_TECH_PORT:-8770}"
+BIND_PORT="${LA_TECH_PORT:-9110}"
 BROWSER_HOST="${BIND_HOST}"
 if [[ "${BROWSER_HOST}" == "0.0.0.0" ]]; then
   BROWSER_HOST="127.0.0.1"

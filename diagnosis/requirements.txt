@@ -17,5 +17,8 @@ uvicorn>=0.30
 # --- HTTP: Ollama (local/cloud) + Claude/Gemini/OpenAI REST engines, TestClient ---
 httpx>=0.27
 
+# --- PostgreSQL store (work orders, triage runs, AI briefs) ---
+psycopg[binary]>=3.2
+
 # --- Tests (offline, no external binaries) ---
 pytest>=8.0

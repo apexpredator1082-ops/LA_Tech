@@ -29,3 +29,7 @@ diagnosis/logs/manuals_cache/
 **/*.report.json
 **/la_tech.db*
 **/SMOKE-*.json
+
+
+#Ignore vscode AI rules
+.github/instructions/codacy.instructions.md
