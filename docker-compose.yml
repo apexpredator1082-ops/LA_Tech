@@ -70,7 +70,9 @@ services:
 
   # ---- Bench console (FastAPI UI + read-only triage engine) ---------------
   app:
-    build: ./diagnosis
+    build:
+      context: .
+      dockerfile: diagnosis/Dockerfile
     image: la-tech-diagnosis:latest
     container_name: la_tech_app
     depends_on:

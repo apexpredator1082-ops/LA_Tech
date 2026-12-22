@@ -24,10 +24,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.txt /app/diagnosis/requirements.txt
+COPY diagnosis/requirements.txt /app/diagnosis/requirements.txt
 RUN pip install --no-cache-dir -r /app/diagnosis/requirements.txt
 
-COPY . /app/diagnosis
+COPY AGENT.md /app/AGENT.md
+COPY diagnosis /app/diagnosis
+COPY ui /app/ui
 
 # Immutable audit logs and reports live on a mounted volume so
 # containers stay ephemeral and bench history survives upgrades.
