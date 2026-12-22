@@ -6,40 +6,45 @@ set -euo pipefail
 #   1. Read-only bench hardware/USB drivers & diagnostic tools (iOS, Android, USB, SMART, UART, Recovery)
 #   2. Docker Engine + Docker Compose plugin (official Docker APT repo)
 #   3. Docker Desktop for Linux (.deb — includes Docker MCP Toolkit / MCP services)
-#   4. Repo Python environment (la-tech conda env or .venv), .env scaffold, and offline pytest
-#   5. Docker Compose stack (PostgreSQL :5199 + Ollama :11434; or --full-compose for containerized UI too)
-#   6. Cinnamon / FreeDesktop launcher
+#   4. Tailscale client + optional tailnet join (reads TAILSCALE_AUTH_KEY from .env)
+#   5. Repo Python environment (la-tech conda env or .venv), .env scaffold, and offline pytest
+#   6. Wolf Logic + Codacy MCP server configs (Antigravity & VS Code, tokens from .env)
+#   7. Docker Compose stack (PostgreSQL :5199 + Ollama :11434; or --full-compose for containerized UI too)
+#   8. Cinnamon / FreeDesktop launcher
 #
 # Usage:
-#   ./install.sh                  # Full interactive HITL install (recommended on new shop node)
-#   ./install.sh --yes-sudo       # Explicitly authorize sudo steps without interactive prompt
-#   ./install.sh --skip-docker    # Skip Docker Engine / Desktop / Compose setup
-#   ./install.sh --skip-desktop   # Install Docker Engine + Compose only (skip Docker Desktop)
-#   ./install.sh --full-compose   # Bring up pg + ollama + app in Docker Compose
-#   ./install.sh --lan            # Bind bench UI to 0.0.0.0 (pass-through to setup_shop_node.sh)
-#   ./install.sh --render-systemd # Render systemd unit template (pass-through)
+#   ./install.sh                   # Full interactive HITL install (recommended on new shop node)
+#   ./install.sh --yes-sudo        # Explicitly authorize sudo steps without interactive prompt
+#   ./install.sh --skip-docker     # Skip Docker Engine / Desktop / Compose setup
+#   ./install.sh --skip-desktop    # Install Docker Engine + Compose only (skip Docker Desktop)
+#   ./install.sh --skip-tailscale  # Skip Tailscale install / tailnet join
+#   ./install.sh --full-compose    # Bring up pg + ollama + app in Docker Compose
+#   ./install.sh --lan             # Bind bench UI to 0.0.0.0 (pass-through to setup_shop_node.sh)
+#   ./install.sh --render-systemd  # Render systemd unit template (pass-through)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SKIP_DOCKER=false
 SKIP_DESKTOP=false
 SKIP_DRIVERS=false
+SKIP_TAILSCALE=false
 FULL_COMPOSE=false
 YES_SUDO=false
 PASS_ARGS=()
 
 for arg in "$@"; do
   case "$arg" in
-    --skip-docker)  SKIP_DOCKER=true ;;
-    --skip-desktop) SKIP_DESKTOP=true ;;
-    --skip-drivers) SKIP_DRIVERS=true ;;
-    --full-compose) FULL_COMPOSE=true ;;
-    --yes-sudo)     YES_SUDO=true ;;
+    --skip-docker)    SKIP_DOCKER=true ;;
+    --skip-desktop)   SKIP_DESKTOP=true ;;
+    --skip-drivers)   SKIP_DRIVERS=true ;;
+    --skip-tailscale) SKIP_TAILSCALE=true ;;
+    --full-compose)   FULL_COMPOSE=true ;;
+    --yes-sudo)       YES_SUDO=true ;;
     --help|-h)
-      sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '4,23p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *)              PASS_ARGS+=("$arg") ;;
+    *)                PASS_ARGS+=("$arg") ;;
   esac
 done
 
@@ -89,7 +94,7 @@ if [[ "${SKIP_DRIVERS}" == "false" ]] && command -v apt-get >/dev/null 2>&1; the
 
   if [[ "${NEED_DRIVERS}" == "true" ]]; then
     echo ""
-    echo "[Step 1/6] Missing shop-bench hardware/USB diagnostic tools detected."
+    echo "[Step 1/8] Missing shop-bench hardware/USB diagnostic tools detected."
     if confirm_sudo "install read-only bench tools (${BENCH_APT_PKGS[*]}) and enable usbmuxd"; then
       sudo apt-get update
       sudo apt-get install -y "${BENCH_APT_PKGS[@]}"
@@ -101,7 +106,7 @@ if [[ "${SKIP_DRIVERS}" == "false" ]] && command -v apt-get >/dev/null 2>&1; the
       done
     fi
   else
-    echo "[Step 1/6] Shop-bench hardware/USB diagnostic tools already installed."
+    echo "[Step 1/8] Shop-bench hardware/USB diagnostic tools already installed."
   fi
 fi
 
@@ -149,10 +154,10 @@ install_docker_engine() {
 
 if [[ "${SKIP_DOCKER}" == "false" ]] && command -v apt-get >/dev/null 2>&1; then
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    echo "[Step 2/6] Docker Engine & Docker Compose plugin already installed."
+    echo "[Step 2/8] Docker Engine & Docker Compose plugin already installed."
   else
     echo ""
-    echo "[Step 2/6] Docker Engine / Docker Compose plugin not found."
+    echo "[Step 2/8] Docker Engine / Docker Compose plugin not found."
     if confirm_sudo "install Docker Engine + Docker Compose plugin from Docker's official APT repo"; then
       install_docker_engine
     fi
@@ -164,10 +169,10 @@ fi
 # ---------------------------------------------------------------------------
 if [[ "${SKIP_DOCKER}" == "false" && "${SKIP_DESKTOP}" == "false" ]] && command -v apt-get >/dev/null 2>&1; then
   if dpkg -s docker-desktop >/dev/null 2>&1; then
-    echo "[Step 3/6] Docker Desktop already installed."
+    echo "[Step 3/8] Docker Desktop already installed."
   else
     echo ""
-    echo "[Step 3/6] Docker Desktop (for MCP Toolkit / MCP services) not installed."
+    echo "[Step 3/8] Docker Desktop (for MCP Toolkit / MCP services) not installed."
     if confirm_sudo "download and install Docker Desktop for Linux (.deb)"; then
       ARCH="$(dpkg --print-architecture)"
       if [[ "${ARCH}" != "amd64" ]]; then
@@ -188,10 +193,38 @@ if [[ "${SKIP_DOCKER}" == "false" && "${SKIP_DESKTOP}" == "false" ]] && command 
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Core shop-node Python environment, .env, and offline pytest
+# 4. Tailscale client & tailnet join (HITL)
+# ---------------------------------------------------------------------------
+if [[ "${SKIP_TAILSCALE}" == "false" ]]; then
+  if ! command -v tailscale >/dev/null 2>&1; then
+    echo ""
+    echo "[Step 4/8] Tailscale not installed."
+    if confirm_sudo "install Tailscale client (official tailscale.com installer)"; then
+      curl -fsSL https://tailscale.com/install.sh | sudo sh
+    fi
+  else
+    echo "[Step 4/8] Tailscale already installed."
+  fi
+
+  if command -v tailscale >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/.env" ]]; then
+    if grep -qE '^TAILSCALE_AUTH_KEY=.+' "${REPO_ROOT}/.env"; then
+      TS_STATE="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("BackendState","Unknown"))' 2>/dev/null || echo "Unknown")"
+      if [[ "${TS_STATE}" != "Running" ]]; then
+        if confirm_sudo "join this work node to your Tailscale tailnet via scripts/tsnet_connect.sh --join"; then
+          bash "${REPO_ROOT}/scripts/tsnet_connect.sh" --join || true
+        fi
+      else
+        bash "${REPO_ROOT}/scripts/tsnet_connect.sh" || true
+      fi
+    fi
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Core shop-node Python environment, .env, and offline pytest
 # ---------------------------------------------------------------------------
 echo ""
-echo "[Step 4/6] Setting up Python environment, .env, and running offline tests..."
+echo "[Step 5/8] Setting up Python environment, .env, and running offline tests..."
 bash "${REPO_ROOT}/scripts/setup_shop_node.sh" "${PASS_ARGS[@]}"
 
 # Auto-generate a strong LA_TECH_PG_PASSWORD + wire LA_TECH_PG_DSN if still placeholder
@@ -208,11 +241,18 @@ if [[ -f "${REPO_ROOT}/.env" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Start Docker Compose services (pg :5199 + ollama :11434; or full stack)
+# 6. Sync Wolf Logic + Codacy MCP server configs (Antigravity & VS Code)
+# ---------------------------------------------------------------------------
+echo ""
+echo "[Step 6/8] Syncing MCP server configs from .env..."
+python3 "${REPO_ROOT}/scripts/sync_mcp_configs.py"
+
+# ---------------------------------------------------------------------------
+# 7. Start Docker Compose services (pg :5199 + ollama :11434; or full stack)
 # ---------------------------------------------------------------------------
 if [[ "${SKIP_DOCKER}" == "false" ]] && command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   echo ""
-  echo "[Step 5/6] Bringing up Docker Compose services..."
+  echo "[Step 7/8] Bringing up Docker Compose services..."
   COMPOSE_CMD=(docker compose -f "${REPO_ROOT}/docker-compose.yml")
   if ! docker info >/dev/null 2>&1; then
     echo "  [NOTE] Docker daemon not reachable as ${USER} yet (you may need to log out/in for 'docker' group or start Docker Desktop)."
@@ -235,10 +275,10 @@ if [[ "${SKIP_DOCKER}" == "false" ]] && command -v docker >/dev/null 2>&1 && doc
 fi
 
 # ---------------------------------------------------------------------------
-# 6. Install Cinnamon / FreeDesktop launcher
+# 8. Install Cinnamon / FreeDesktop launcher
 # ---------------------------------------------------------------------------
 echo ""
-echo "[Step 6/6] Installing LA Tech Bench Diagnosis desktop launcher..."
+echo "[Step 8/8] Installing LA Tech Bench Diagnosis desktop launcher..."
 ICON_DIR="${HOME}/.local/share/icons"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_TARGET="${ICON_DIR}/la-tech-diagnosis.svg"

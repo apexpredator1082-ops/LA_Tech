@@ -17,11 +17,13 @@ cd LA_Tech
 `./install.sh` is a full HITL-compliant shop-node bootstrap (prompts before any `sudo` step, or pass `--yes-sudo` to explicitly authorize):
 1. Installs all read-only bench hardware/USB diagnostic tools (`usbutils`, `libimobiledevice-utils`, `usbmuxd`, `android-tools-adb`, `android-tools-fastboot`, `smartmontools`, `gddrescue`, `dmidecode`, `screen`) and enables `usbmuxd`.
 2. Installs **Docker Engine + Docker Compose plugin** and **Docker Desktop for Linux** (for MCP Toolkit / MCP services).
-3. Creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, generates a strong `LA_TECH_PG_PASSWORD` in `.env`, and runs offline `pytest`.
-4. Starts the **Docker Compose** backend (`pg` on `:5199` + `ollama` on `:11434`; pass `--full-compose` to run `app` in Docker too — default keeps the bench UI native on `:9110` for zero-friction hot-plug USB/iOS/UART).
-5. Installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
+3. Installs **Tailscale** and joins the work node to your tailnet via `scripts/tsnet_connect.sh --join` when `TAILSCALE_AUTH_KEY` is set in `.env`.
+4. Creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, generates a strong `LA_TECH_PG_PASSWORD` in `.env`, and runs offline `pytest`.
+5. Syncs the **Wolf Logic + Codacy MCP servers** (`alexandria`, `alexandria-embed`, `wolf-bot`, `wolf-hunt`, `wolf-whop`, `codacy`) into Antigravity & VS Code user configs via `scripts/sync_mcp_configs.py` using `WOLF_MCP_BEARER_TOKEN` and `CODACY_ACCOUNT_TOKEN` from `.env` (zero secrets in git).
+6. Starts the **Docker Compose** backend (`pg` on `:5199` + `ollama` on `:11434`; pass `--full-compose` to run `app` in Docker too — default keeps the bench UI native on `:9110` for zero-friction hot-plug USB/iOS/UART).
+7. Installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
 
-Useful flags: `./install.sh --yes-sudo`, `--skip-docker`, `--skip-desktop`, `--skip-drivers`, `--full-compose`, `--lan`, `--render-systemd`.
+Useful flags: `./install.sh --yes-sudo`, `--skip-docker`, `--skip-desktop`, `--skip-drivers`, `--skip-tailscale`, `--full-compose`, `--lan`, `--render-systemd`.
 
 Then edit `.env` (gitignored) to add your AI keys (`OLLAMA_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` — or point `OLLAMA_BASE_URL` to a local Ollama instance), and **double-click `LA Tech Bench Diagnosis`** on your desktop — or launch from terminal:
 
