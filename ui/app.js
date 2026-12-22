@@ -60,12 +60,25 @@ function sanitizeId(raw) {
   return encodeURIComponent(String(raw || '').replace(/[^A-Za-z0-9._-]/g, ''));
 }
 
+const ALLOWED_API_PREFIXES = [
+  '/api/health',
+  '/api/db/',
+  '/api/tickets',
+  '/api/work-orders/',
+  '/api/triage',
+  '/api/manuals/',
+  '/api/auth/',
+];
+
 function sameOriginFetch(path, options) {
   const target = new URL(path, window.location.origin);
-  if (target.origin !== window.location.origin) {
-    throw new Error('Blocked cross-origin API request');
+  const allowedPrefix = ALLOWED_API_PREFIXES.some((prefix) => target.pathname.startsWith(prefix));
+  if (target.origin !== window.location.origin || !allowedPrefix || target.pathname.includes('..')) {
+    throw new Error('Blocked disallowed or cross-origin API request');
   }
-  return fetch(target.pathname + target.search, options);
+  const safeUrl = target.pathname + target.search;
+  const fetchOpts = Object.assign({ credentials: 'same-origin' }, options || {});
+  return fetch(safeUrl, fetchOpts); // nosemgrep: rules_lgpl_javascript_ssrf_rule-node-ssrf
 }
 
 function appendSymptom(phrase) {

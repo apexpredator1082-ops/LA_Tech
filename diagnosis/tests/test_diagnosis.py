@@ -914,7 +914,7 @@ def test_ui_login_gate_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     from diagnosis.ui.auth import AuthConfig, LoginRateLimiter
 
     # 1. Fail-closed when password is not configured (never exposes bench console accidentally)
-    unconfigured = AuthConfig(ui_user="latech", ui_password="", bearer_token="", session_secret=b"k" * 32)
+    unconfigured = AuthConfig(ui_user="latech", ui_password="", api_bearer="", session_secret=b"k" * 32)
     monkeypatch.setattr(app_mod, "AUTH_CONFIG", unconfigured)
     monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
     client = TestClient(app)
@@ -932,7 +932,7 @@ def test_ui_login_gate_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     test_cfg = AuthConfig(
         ui_user="latech",
         ui_password=valid_pw,
-        bearer_token="",
+        api_bearer="",
         session_secret=b"unit-test-secret-key-32bytes!!!!",
     )
     monkeypatch.setattr(app_mod, "AUTH_CONFIG", test_cfg)

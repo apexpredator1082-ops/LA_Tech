@@ -192,7 +192,7 @@ def run_readonly(
         )
         raise
 
-    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         cmd,
         capture_output=True,
         text=True,
@@ -200,6 +200,7 @@ def run_readonly(
         errors="replace",  # degraded drives / dmesg can emit non-UTF-8 bytes
         timeout=timeout,
         check=False,
+        shell=False,
     )
     combined = f"{proc.stdout}\n{proc.stderr}"
     digest = sha256_bytes(combined.encode("utf-8", errors="replace"))

@@ -47,7 +47,7 @@ from diagnosis.ui.servers import build_placeholder_router
 
 UI_DIR = REPO_ROOT / "ui"
 AUTH_CONFIG: AuthConfig = load_auth_config()
-AUTH_TOKEN = AUTH_CONFIG.bearer_token
+AUTH_TOKEN = AUTH_CONFIG.api_bearer
 LOGIN_LIMITER = LoginRateLimiter()
 
 _PUBLIC_PATHS = frozenset({
@@ -117,7 +117,7 @@ async def auth_token_middleware(request: Request, call_next):
     - Unauthenticated browser requests redirect (302) to /login; API/MCP requests return 401.
     """
     cfg = AUTH_CONFIG
-    bearer = AUTH_TOKEN or cfg.bearer_token
+    bearer = AUTH_TOKEN or cfg.api_bearer
     path = request.url.path
     authed = _is_authenticated_request(request, cfg, bearer)
     request.state.authenticated = authed or cfg.disable_auth

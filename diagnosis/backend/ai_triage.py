@@ -354,12 +354,17 @@ def synthesize_triage_with_cli(
     )
 
     t0 = time.perf_counter()
-    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
-        [*spec["argv"], prompt],
+    cli_bin = spec["argv"][0]
+    if cli_bin not in {"claude", "agy", "codex"}:
+        raise ValueError(f"Disallowed CLI binary '{cli_bin}'")
+    safe_prompt = prompt.replace("\x00", "")
+    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        [cli_bin, *spec["argv"][1:], safe_prompt],
         capture_output=True,
         text=True,
         timeout=cfg.ai_engine_timeout_seconds,
         stdin=subprocess.DEVNULL,
+        shell=False,
     )
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     auth_failure = _cli_auth_failure(proc.stdout) or _cli_auth_failure(proc.stderr)

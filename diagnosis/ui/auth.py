@@ -24,7 +24,7 @@ class AuthConfig:
 
     ui_user: str
     ui_password: str
-    bearer_token: str
+    api_bearer: str
     session_secret: bytes
     disable_auth: bool = False
 
@@ -46,18 +46,18 @@ def load_auth_config() -> AuthConfig:
     get_settings()
     ui_user = os.environ.get("LA_TECH_UI_USER", "latech").strip() or "latech"
     ui_password = os.environ.get("LA_TECH_UI_PASSWORD", "").strip()
-    bearer_token = os.environ.get("LA_TECH_AUTH_TOKEN", "").strip()
+    api_bearer = os.environ.get("LA_TECH_AUTH_TOKEN", "").strip()
     disable_auth = os.environ.get("LA_TECH_DISABLE_AUTH", "").strip().lower() in {"1", "true", "yes"}
     explicit_secret = os.environ.get("LA_TECH_SESSION_SECRET", "").strip()
     if explicit_secret:
         secret = explicit_secret.encode("utf-8")
     else:
-        seed = f"la-tech-session-v1:{ui_user}:{ui_password}:{bearer_token}"
+        seed = f"la-tech-session-v1:{ui_user}:{ui_password}:{api_bearer}"
         secret = hashlib.sha256(seed.encode("utf-8")).digest()
     return AuthConfig(
         ui_user=ui_user,
         ui_password=ui_password,
-        bearer_token=bearer_token,
+        api_bearer=api_bearer,
         session_secret=secret,
         disable_auth=disable_auth,
     )
