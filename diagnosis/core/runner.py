@@ -177,6 +177,65 @@ def _run_target_isolated(target: str, audit: AuditLogger, opts: TriageOptions) -
         ]
 
 
+_SYMPTOM_RULES: tuple[tuple[str, tuple[str, ...], str, Severity], ...] = (
+    (
+        "liquid_damage",
+        ("liquid", "water", "spill", "corrosion", "wet"),
+        "Liquid damage reported — verify board is completely dry before powering on; route to HITL board/ultrasonic inspection.",
+        Severity.WARN,
+    ),
+    (
+        "battery_charging",
+        ("charge", "charging", "battery", "drain", "power"),
+        "Power/charging issue reported — prioritize battery telemetry, USB-C/Lightning draw, and power rail checks.",
+        Severity.OK,
+    ),
+    (
+        "display_hdmi",
+        ("display", "hdmi", "screen", "black screen", "no video"),
+        "Display/HDMI issue reported — verify USB/bus boot alive state first to isolate display/HDMI IC vs. board fault.",
+        Severity.OK,
+    ),
+    (
+        "thermal_fan",
+        ("overheat", "fan", "hot", "thermal", "shutdown"),
+        "Thermal/fan issue reported — prioritize temperature sensors, heatsink airflow, and paste/liquid-metal inspection.",
+        Severity.OK,
+    ),
+    (
+        "boot_loop_crash",
+        ("boot", "crash", "logo", "freeze", "hang", "safe mode"),
+        "Boot/crash issue reported — prioritize OS version, /data storage fullness, verified boot/Knox, and crash logs.",
+        Severity.OK,
+    ),
+    (
+        "storage_recovery",
+        ("drive", "clicking", "recovery", "not detected", "ssd", "hdd"),
+        "Storage/data-recovery issue reported — enforce read-only inspection, I/O HALT checks, and >=1.5x isolated clone target.",
+        Severity.OK,
+    ),
+)
+
+
+def _symptom_focus_check(ordered_targets: list[str], symptom_clean: str | None) -> DiagnosticCheck | None:
+    if not symptom_clean:
+        return None
+    low = symptom_clean.lower()
+    primary = ordered_targets[0]
+    for focus_id, keywords, guidance, sev in _SYMPTOM_RULES:
+        if any(kw in low for kw in keywords):
+            return DiagnosticCheck(
+                name=f"{primary}_symptom_focus",
+                category=primary,
+                check_type="safety" if sev != Severity.OK else "software",
+                status=sev,
+                summary=f"Client-reported focus ({focus_id}): {symptom_clean}",
+                details={"focus": focus_id, "playbook": f"diagnosis/{primary}/AGENT.md"},
+                recommendation=guidance,
+            )
+    return None
+
+
 def _execute_targets(ordered_targets: list[str], audit: AuditLogger, opts: TriageOptions) -> list[DiagnosticCheck]:
     if len(ordered_targets) == 1:
         return _run_target_isolated(ordered_targets[0], audit, opts)
@@ -255,6 +314,9 @@ def run_triage(
     )
 
     checks = _execute_targets(ordered_targets, audit, opts)
+    focus_chk = _symptom_focus_check(ordered_targets, symptom_clean)
+    if focus_chk is not None:
+        checks = [focus_chk, *checks]
     if scope_clean in ("hardware", "software"):
         checks = [
             chk

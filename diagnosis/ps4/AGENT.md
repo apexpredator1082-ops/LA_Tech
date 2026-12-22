@@ -1,15 +1,33 @@
-# LA Tech Subagent Playbook — PS4 / Console Diagnostics
+# LA Tech Subagent Playbook — PS4 (Fat / Slim / Pro) Diagnostics
 
 - **Parent Protocol:** `../../AGENT.md`
-- **Scope:** Read-only PlayStation 4 / Slim / Pro (Orbis OS / FreeBSD-derived) bench triage via 3.3V USB-to-TTL UART adapter detection, Sony USB endpoint scan, and read-only SATA 2.5" drive metadata check (`lsblk`).
+- **UI Click:** `PS4 (Slim / Pro)` → `POST /api/triage {"targets": ["ps4"], ...}` → `diagnosis/ps4/triage.py`
+- **Required Bench Tools:** `lsusb`, `lsblk`, `smartctl`, `screen` (3.3V USB-to-TTL UART adapter)
 - **Compliance:** STRICT (Read-Only Default).
 
-## Rapid Intake Workflow
-1. Check for 3.3V USB-to-TTL UART adapters (`/dev/ttyUSB*`, `/dev/ttyACM*`, FTDI/CP210x/CH340/PL2303) for read-only Syscon/Southbridge UART readout (`115200 8N1`).
-2. Scan `lsusb` for Sony/PlayStation USB endpoints (`054c:`) and flag any USB I/O error (`HALT`).
-3. Inspect attached SATA/USB storage metadata via `lsblk -J` without mounting or modifying partitions.
-4. Link directly to PS4 hardware replacement manuals (HDMI port, APU thermal paste, PSU, 2.5" HDD/SSD, optical drive).
+## 1. OS / Firmware & Hardware Revision Check (Always First)
+- Identify OS family (`Orbis OS / FreeBSD-derived`), check 3.3V USB-UART bridge (`/dev/ttyUSB*` / `/dev/ttyACM*`), Sony USB endpoints (`054c:*`), and any bench-docked 2.5" SATA/USB PS4 hard drive via `lsblk -J` (read-only, unmounted).
 
-## Prohibited in Triage
-- Never write or flash NOR/Syscon EEPROM without explicit HITL clearance and verified backup dumps.
-- Never format or initialize a customer PS4 HDD/SSD before cloning/approval.
+## 2. Client-Reported Issue → Assessment Matrix
+| Reported Issue | Targeted Read-Only Checks | What Confirms ≥90% Root Cause |
+| :--- | :--- | :--- |
+| **No Display / White Light On (WLOD)** | Sony USB check + HDMI inspection | White light solid, no video → damaged HDMI port or Panasonic MN864729 HDMI encoder IC (HITL) |
+| **Boot Loop / Safe Mode / Clicking HDD** | `lsblk -J` (docked 2.5" SATA) + read-only `smartctl` | Failing 2.5" SATA HDD (reallocated/pending sectors) or corrupted Orbis system partition → 2.5" SSD upgrade + Safe Mode reinstall (HITL) |
+| **Blue Light of Death (BLOD) / No Power** | 3.3V UART Syscon/Southbridge adapter check | Syscon error log isolates PSU vs. APU/RAM vs. Southbridge fault |
+| **Overheating / Jet-Engine Fan** | Thermal/fan symptom + model (`CUH-1xxx` / `2xxx` / `7xxx Pro`) | Dried thermal paste + clogged heatsink fins → clean + repaste + thermal pads (HITL) |
+
+## 3. Strict Guardrails & HALT Triggers
+- **NEVER** format, initialize, or mount a customer PS4 SATA drive read-write (`-o rw`) — PS4 drives use encrypted partitions that Linux cannot mount and writing destroys save data.
+- **NEVER** send write commands over UART (strictly 3.3V TTL read-only).
+- **HALT** on USB/SATA I/O errors (`ps4_bus_io`).
+
+## 4. Confidence Gate & Execution Owner
+- **≥90% Confidence:** Propose exact fix, ETA, and manual query (`PlayStation 4 HDMI`, `PlayStation 4 hard drive`, `PlayStation 4 thermal paste`).
+- **<90% Confidence:** Hold fix proposal; specify next read-only check (e.g., *"Pull 2.5\" SATA drive and check SMART health on bench dock"* or *"Inspect HDMI port pins + encoder filters"*).
+- **Execution Owner:**
+  - `AI-AUTOMATABLE (post-approval)`: Telemetry/SMART interpretation and customer timeline brief.
+  - `HUMAN-IN-THE-LOOP (HITL)`: HDMI port/encoder soldering, 2.5" SSD swap + USB Safe Mode firmware install, thermal paste/fan service, PSU replacement.
+
+## 5. Logging & Feedback Contract
+- Every command and SHA-256 hash is appended to `diagnosis/logs/<ticket>.audit.jsonl`.
+- Structured checks + AI brief persist exclusively to shop **PostgreSQL (`:5199`)**.
