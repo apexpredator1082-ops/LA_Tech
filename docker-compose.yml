@@ -25,7 +25,7 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql/data
     ports:
-      - "5199:5199"                       # shop convention; reachable on LAN
+      - "${LA_TECH_PG_BIND_IP:-0.0.0.0}:5199:5199"  # shop convention; pin to Tailscale IP via .env
     command: ["postgres", "-p", "5199"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${LA_TECH_PG_USER:-latech} -d la_tech -p 5199"]
@@ -91,7 +91,7 @@ services:
       # Local in-stack Ollama unless .env overrides with the cloud URL:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
     ports:
-      - "${LA_TECH_PORT:-9110}:9110"
+      - "${LA_TECH_BIND_IP:-0.0.0.0}:${LA_TECH_PORT:-9110}:9110"
     volumes:
       - app_logs:/data/logs               # audit JSONL + reports survive recreation
     # USB device probing — enable for bench use:
