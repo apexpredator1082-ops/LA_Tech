@@ -94,8 +94,13 @@ def read_audit_entries(ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> lis
         return []
     entries: list[AuditEntry] = []
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+        line = line.strip()
+        if not line:
+            continue
+        try:
             entries.append(AuditEntry.model_validate_json(line))
+        except (ValueError, json.JSONDecodeError):
+            continue  # corrupt/partial line — skip rather than poison the whole trail
     return entries
 
 

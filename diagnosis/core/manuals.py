@@ -200,14 +200,18 @@ def search_hardware_manuals(
             json.dumps({"guides": ifixit_guides, "devices": ifixit_devices}, indent=2),
             encoding="utf-8",
         )
-    except Exception as exc:
+    except Exception:
+        ifixit_guides = ifixit_devices = []
         if cache_file.exists():
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            ifixit_guides = cached.get("guides", [])
-            ifixit_devices = cached.get("devices", [])
-            source_status = "cached_offline"
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                ifixit_guides = cached.get("guides", [])
+                ifixit_devices = cached.get("devices", [])
+                source_status = "cached_offline"
+            except (json.JSONDecodeError, OSError):
+                pass  # corrupt cache — report offline without guides
         else:
-            source_status = f"offline_fallback ({type(exc).__name__})"
+            pass  # source_status already carries the fallback reason
 
     return {
         "query": query,
@@ -242,9 +246,15 @@ def fetch_ifixit_guide(
             raw = resp.json()
         cache_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
     except Exception:
+        raw = None
         if cache_file.exists():
-            raw = json.loads(cache_file.read_text(encoding="utf-8"))
-            source_status = "cached_offline"
+            try:
+                raw = json.loads(cache_file.read_text(encoding="utf-8"))
+                source_status = "cached_offline"
+            except (json.JSONDecodeError, OSError):
+                raw = None  # corrupt cache — treat as no cache
+        if raw is not None:
+            pass
         else:
             raise
 
