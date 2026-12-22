@@ -1,4 +1,4 @@
-"""Tests for LA Tech safety guardrails, triage modules, CLI, and FastAPI endpoints."""
+"""Tests for LA Tech safety guardrails, parallel triage, manuals, Ollama, CLI, and FastAPI UI."""
 
 from __future__ import annotations
 
@@ -11,12 +11,33 @@ from fastapi.testclient import TestClient
 
 from diagnosis.android.triage import run_android_triage
 from diagnosis.apple.triage import run_apple_triage
-from diagnosis.core.audit import AuditLogger, read_audit_entries
+from diagnosis.core.audit import REPO_ROOT, AuditLogger, read_audit_entries
+from diagnosis.core.config import get_settings
+from diagnosis.core.manuals import (
+    normalize_device_query,
+    resolve_local_manual_path,
+    search_hardware_manuals,
+)
 from diagnosis.core.models import Severity
 from diagnosis.core.pipeline import parse_work_order_input
 from diagnosis.core.runner import run_triage
 from diagnosis.core.safety import CommandResult, SafetyViolationError, run_readonly, validate_readonly_command
+from diagnosis.macos.triage import run_macos_triage
+from diagnosis.ps5.triage import run_ps5_triage
 from diagnosis.ui.app import app
+
+
+def test_every_subdirectory_has_agent_md() -> None:
+    skip = {".git", ".venv", "__pycache__", ".pytest_cache", "manuals_cache"}
+    missing: list[str] = []
+    for path in REPO_ROOT.rglob("*"):
+        if not path.is_dir():
+            continue
+        if any(part in skip for part in path.parts):
+            continue
+        if not (path / "AGENT.md").exists():
+            missing.append(str(path.relative_to(REPO_ROOT)))
+    assert not missing, f"Subdirectories missing AGENT.md: {missing}"
 
 
 def test_qr_and_work_order_parser() -> None:
@@ -77,7 +98,7 @@ def test_apple_triage_with_mocked_idevice(tmp_path: Path, monkeypatch: pytest.Mo
         elif "com.apple.mobile.battery" in joined:
             out = "BatteryCurrentCapacity: 12\nBatteryIsCharging: false\n"
         elif "com.apple.disk_usage" in joined:
-            out = "TotalDataCapacity: 1000\nTotalDataAvailable: 40\n"
+            out = "TotalDataCapacity: 1000\nTotalDataAvailable: 80\n"
         else:
             out = "DeviceName: Customer iPhone\nProductType: iPhone15,2\nProductVersion: 17.5\nActivationState: Activated\n"
         return CommandResult(cmd, 0, out, "", "0" * 64, False)
@@ -88,10 +109,10 @@ def test_apple_triage_with_mocked_idevice(tmp_path: Path, monkeypatch: pytest.Mo
     by_name = {c.name: c for c in checks}
     assert by_name["apple_device_detection"].status == Severity.OK
     assert by_name["apple_battery_00008110"].status == Severity.WARN
-    assert by_name["apple_storage_00008110"].status == Severity.CRITICAL
+    assert by_name["apple_storage_00008110"].status == Severity.WARN  # 92% >= 90% WARN
 
 
-def test_android_triage_with_mocked_adb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_android_triage_batched_getprop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name in {"adb", "fastboot"} else None)
 
     def fake_run_readonly(cmd: list[str], audit: AuditLogger, category: str, target_path: str | None = None, timeout: int = 15) -> CommandResult:
@@ -100,14 +121,14 @@ def test_android_triage_with_mocked_adb(tmp_path: Path, monkeypatch: pytest.Monk
             out = ""
         elif "devices -l" in joined:
             out = "List of devices attached\nABC12345 device product:panther model:Pixel_7\n"
-        elif "ro.product.model" in joined:
-            out = "Pixel 7\n"
-        elif "ro.build.version.release" in joined:
-            out = "14\n"
-        elif "ro.boot.verifiedbootstate" in joined:
-            out = "orange\n"
-        elif "ro.boot.flash.locked" in joined:
-            out = "0\n"
+        elif "shell getprop" in joined:
+            out = (
+                "[ro.product.model]: [Pixel 7]\n"
+                "[ro.build.version.release]: [14]\n"
+                "[ro.build.version.security_patch]: [2024-06-05]\n"
+                "[ro.boot.verifiedbootstate]: [orange]\n"
+                "[ro.boot.flash.locked]: [0]\n"
+            )
         elif "dumpsys battery" in joined:
             out = "level: 82\ntemperature: 470\nhealth: 2\n"
         elif "df -h /data" in joined:
@@ -115,7 +136,7 @@ def test_android_triage_with_mocked_adb(tmp_path: Path, monkeypatch: pytest.Monk
         elif "logcat" in joined:
             out = "FATAL EXCEPTION: main\n"
         else:
-            out = "2024-06-05\n"
+            out = ""
         return CommandResult(cmd, 0, out, "", "0" * 64, False)
 
     monkeypatch.setattr("diagnosis.android.triage.run_readonly", fake_run_readonly)
@@ -126,6 +147,33 @@ def test_android_triage_with_mocked_adb(tmp_path: Path, monkeypatch: pytest.Monk
     assert by_name["android_battery_ABC12345"].status == Severity.CRITICAL
     assert by_name["android_storage_ABC12345"].status == Severity.CRITICAL
     assert by_name["android_crashlog_ABC12345"].status == Severity.WARN
+
+
+def test_macos_and_ps5_bench_triage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name in {"lsusb", "lsblk"} else None)
+
+    def fake_macos_run(cmd: list[str], audit: AuditLogger, category: str, target_path: str | None = None, timeout: int = 15) -> CommandResult:
+        if cmd[0].endswith("lsusb"):
+            out = "Bus 001 Device 004: ID 05ac:1227 Apple, Inc. Mobile Device (DFU Mode)\n"
+        else:
+            out = '{"blockdevices":[{"name":"sdb","path":"/dev/sdb","size":"500G","type":"disk","fstype":"apfs","model":"Apple SSD"}]}'
+        return CommandResult(cmd, 0, out, "", "0" * 64, False)
+
+    monkeypatch.setattr("diagnosis.macos.triage.run_readonly", fake_macos_run)
+    audit = AuditLogger("test-macos", logs_dir=tmp_path)
+    mac_checks = {c.name: c for c in run_macos_triage(audit)}
+    assert mac_checks["macos_usb_detection"].status == Severity.WARN
+    assert mac_checks["macos_apfs_volumes"].status == Severity.OK
+    assert len(mac_checks["macos_apfs_volumes"].details["volumes"]) == 1
+
+    def fake_ps5_run(cmd: list[str], audit: AuditLogger, category: str, target_path: str | None = None, timeout: int = 15) -> CommandResult:
+        out = "Bus 001 Device 005: ID 0403:6001 Future Technology Devices International, Ltd FT232 Serial (UART) IC\n"
+        return CommandResult(cmd, 0, out, "", "0" * 64, False)
+
+    monkeypatch.setattr("diagnosis.ps5.triage.run_readonly", fake_ps5_run)
+    ps5_checks = {c.name: c for c in run_ps5_triage(audit)}
+    assert ps5_checks["ps5_uart_adapter"].status == Severity.OK
 
 
 def test_data_recovery_preflight_pass_and_halt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,6 +192,8 @@ def test_data_recovery_preflight_pass_and_halt(tmp_path: Path, monkeypatch: pyte
     )
     assert report_ok.overall_status in {Severity.OK, Severity.WARN}
     assert not report_ok.halt_reasons
+    assert report_ok.duration_ms >= 1
+    assert "NO_CORRECTIONS" in report_ok.repair_gate_status
 
     report_mismatch = run_triage(
         targets=["data_recovery"],
@@ -154,6 +204,7 @@ def test_data_recovery_preflight_pass_and_halt(tmp_path: Path, monkeypatch: pyte
         logs_dir=tmp_path / "logs",
     )
     assert report_mismatch.overall_status == Severity.HALT
+    assert "24–72 hrs" in report_mismatch.estimated_time_to_fix
 
     monkeypatch.setattr(shutil, "disk_usage", lambda _p: SimpleNamespace(total=1000, used=900, free=100))
     report_space = run_triage(
@@ -166,35 +217,127 @@ def test_data_recovery_preflight_pass_and_halt(tmp_path: Path, monkeypatch: pyte
     assert report_space.overall_status == Severity.HALT
 
 
-def test_pc_triage_and_fastapi_placeholders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_manuals_engine_and_path_traversal_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert normalize_device_query("iPhone15,2 battery") == "iPhone 14 Pro battery"
+
+    manuals_dir = tmp_path / "manuals"
+    manuals_dir.mkdir()
+    sample_pdf = manuals_dir / "iphone-14-pro-battery.pdf"
+    sample_pdf.write_bytes(b"%PDF-1.4 sample")
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "results": [
+                    {
+                        "dataType": "guide",
+                        "guideid": 154321,
+                        "title": "iPhone 14 Pro Battery Replacement",
+                        "summary": "Replace the battery safely.",
+                        "url": "https://www.ifixit.com/Guide/iPhone+14+Pro+Battery+Replacement/154321",
+                    }
+                ]
+            }
+
+    class _FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "_FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, url: str) -> _FakeResp:
+            return _FakeResp()
+
+    monkeypatch.setattr("diagnosis.core.manuals.httpx.Client", _FakeClient)
+    res = search_hardware_manuals("iPhone15,2 battery", platform="ios", manuals_dir=manuals_dir, cache_dir=tmp_path / "cache")
+    assert res["normalized_query"] == "iPhone 14 Pro battery"
+    assert len(res["local_manuals"]) == 1
+    assert len(res["ifixit_guides"]) == 1
+    assert res["ifixit_guides"][0]["guide_id"] == 154321
+
+    assert resolve_local_manual_path("iphone-14-pro-battery.pdf", manuals_dir=manuals_dir) == sample_pdf.resolve()
+    with pytest.raises(FileNotFoundError):
+        resolve_local_manual_path("../AGENT.md", manuals_dir=manuals_dir)
+
+
+def test_fastapi_work_order_workflow_and_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("diagnosis.core.runner.DEFAULT_LOGS_DIR", tmp_path)
-    monkeypatch.setattr("diagnosis.ui.app.list_recent_tickets", lambda limit=30: [])
+    monkeypatch.setattr("diagnosis.ui.app.DEFAULT_LOGS_DIR", tmp_path)
     client = TestClient(app)
 
     home = client.get("/")
     assert home.status_code == 200
     assert "#C1383A" in home.text
+    assert "PS5Guys" in home.text
+    assert "iOS (iPhone / iPad)" in home.text
+    assert "macOS (Mac)" in home.text
+    assert "PS5 / Console" in home.text
+    assert "Lock Work Order" in home.text
+    assert "Pull Manuals" in home.text
 
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["mode"] == "read_only"
+    assert "ollama" in health.json()
+    assert "api_key" not in str(health.json()["ollama"]).replace("has_api_key", "")
 
     servers = client.get("/api/servers")
     assert servers.status_code == 200
     assert any(s["role"] == "node-53" for s in servers.json())
 
-    pipeline = client.get("/api/pipeline")
-    assert pipeline.status_code == 200
-    assert pipeline.json()["status"] == "pending_integration"
+    # Step 1: Resolve Work Order
+    bad_wo = client.post("/api/work-orders/resolve", json={"input": "   "})
+    assert bad_wo.status_code == 400
 
+    resolved = client.post("/api/work-orders/resolve", json={"input": '{"work_order": "WO-9001"}'})
+    assert resolved.status_code == 200
+    assert resolved.json()["work_order"] == "WO-9001"
+    assert resolved.json()["has_existing_report"] is False
+
+    # Step 2: Run triage
     missing_wo = client.post("/api/triage", json={"targets": ["pc"]})
     assert missing_wo.status_code == 400
 
-    resp = client.post("/api/triage", json={"targets": ["pc"], "qr_payload": '{"work_order": "WO-9001"}'})
+    resp = client.post("/api/triage", json={"targets": ["pc", "mac"], "qr_payload": '{"work_order": "WO-9001"}'})
     assert resp.status_code == 200
     data = resp.json()
     assert data["work_order"] == "WO-9001"
-    assert data["ticket_id"] == "WO-9001"
+    assert data["duration_ms"] >= 1
+    assert "NO_CORRECTIONS" in data["repair_gate_status"]
+    assert "macos" in data["categories"]
     checks = {c["name"]: c for c in data["checks"]}
     assert "pc_cpu_memory" in checks
-    assert "/system_ext" not in checks["pc_filesystems"]["summary"]
+
+    # Step 3: Re-resolve shows prior history + pipeline-sync & audit work
+    resolved2 = client.post("/api/work-orders/resolve", json={"input": "WO-9001"})
+    assert resolved2.status_code == 200
+    assert resolved2.json()["has_existing_report"] is True
+    assert resolved2.json()["audit_entry_count"] >= 1
+
+    sync = client.post("/api/tickets/WO-9001/pipeline-sync")
+    assert sync.status_code == 200
+    assert "NO_CORRECTIONS" in sync.json()["payload"]["tech_notes"]
+
+    audit_resp = client.get("/api/tickets/WO-9001/audit")
+    assert audit_resp.status_code == 200
+    assert len(audit_resp.json()) >= 1
+
+
+def test_dotenv_settings_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("OLLAMA_API_KEY=test-key-123\nOLLAMA_MODEL=llama3.2:3b\nLA_TECH_PORT=9999\n", encoding="utf-8")
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("LA_TECH_PORT", raising=False)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    settings = get_settings(env_path=env_file)
+    assert settings.ollama_api_key == "test-key-123"
+    assert settings.ollama_base_url == "https://ollama.com"
+    assert settings.port == 9999

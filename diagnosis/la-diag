@@ -1,3 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
-PYTHONPATH="/home/wolf/LA_Tech" exec /home/wolf/miniconda3/envs/la-tech-diagnosis/bin/python -m diagnosis.cli "$@"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+if [[ -n "${LA_TECH_PYTHON:-}" && -x "${LA_TECH_PYTHON}" ]]; then
+  PYTHON_BIN="${LA_TECH_PYTHON}"
+elif [[ -x "${HOME}/miniconda3/envs/la-tech/bin/python" ]]; then
+  PYTHON_BIN="${HOME}/miniconda3/envs/la-tech/bin/python"
+elif [[ -x "${HOME}/anaconda3/envs/la-tech/bin/python" ]]; then
+  PYTHON_BIN="${HOME}/anaconda3/envs/la-tech/bin/python"
+elif [[ -x "${HOME}/miniforge3/envs/la-tech/bin/python" ]]; then
+  PYTHON_BIN="${HOME}/miniforge3/envs/la-tech/bin/python"
+elif [[ -x "${REPO_ROOT}/.venv/bin/python" ]]; then
+  PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+elif [[ -x "${HOME}/miniconda3/envs/la-tech-diagnosis/bin/python" ]]; then
+  PYTHON_BIN="${HOME}/miniconda3/envs/la-tech-diagnosis/bin/python"
+else
+  PYTHON_BIN="$(command -v python3)"
+fi
+
+PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" exec "${PYTHON_BIN}" -m diagnosis.cli "$@"

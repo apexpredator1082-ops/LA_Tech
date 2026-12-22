@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,9 @@ class Severity(str, Enum):
     CRITICAL = "critical"
     HALT = "halt"
     UNKNOWN = "unknown"
+
+
+CheckType = Literal["hardware", "software", "safety"]
 
 
 SEVERITY_RANK: dict[Severity, int] = {
@@ -38,6 +41,7 @@ class DiagnosticCheck(BaseModel):
 
     name: str
     category: str
+    check_type: CheckType = "hardware"
     status: Severity
     summary: str
     details: dict[str, Any] = Field(default_factory=dict)
@@ -70,9 +74,12 @@ class TriageReport(BaseModel):
     categories: list[str]
     started_at: str = Field(default_factory=utc_now_iso)
     finished_at: str = Field(default_factory=utc_now_iso)
+    duration_ms: int = 0
     overall_status: Severity = Severity.OK
     checks: list[DiagnosticCheck] = Field(default_factory=list)
     halt_reasons: list[str] = Field(default_factory=list)
+    repair_gate_status: str = "DIAGNOSIS_ONLY_NO_CORRECTIONS_UNTIL_TIMELINE_APPROVED"
+    estimated_time_to_fix: str = "Pending diagnosis review"
     audit_log_path: str
     report_path: str | None = None
 

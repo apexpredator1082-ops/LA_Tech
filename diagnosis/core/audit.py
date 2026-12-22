@@ -5,12 +5,25 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
+from diagnosis.core.config import DIAGNOSIS_ROOT, REPO_ROOT, load_dotenv_file
 from diagnosis.core.models import AuditEntry, TriageReport
 
-DEFAULT_LOGS_DIR = Path("/home/wolf/LA_Tech/diagnosis/logs")
+load_dotenv_file()
+DEFAULT_LOGS_DIR = Path(os.environ.get("LA_TECH_LOGS_DIR", "").strip() or str(DIAGNOSIS_ROOT / "logs"))
 _SAFE_TICKET_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+__all__ = [
+    "AuditLogger",
+    "DEFAULT_LOGS_DIR",
+    "REPO_ROOT",
+    "list_recent_tickets",
+    "read_audit_entries",
+    "read_saved_report",
+    "sanitize_ticket_id",
+]
 
 
 def sanitize_ticket_id(ticket_id: str) -> str:
@@ -20,7 +33,7 @@ def sanitize_ticket_id(ticket_id: str) -> str:
 
 
 class AuditLogger:
-    """Append-only JSONL audit logger backed by fsync for durability."""
+    """Thread-safe append-only JSONL audit logger backed by fsync for durability."""
 
     def __init__(self, ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> None:
         self.ticket_id = sanitize_ticket_id(ticket_id)
@@ -28,21 +41,24 @@ class AuditLogger:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.logs_dir / f"{self.ticket_id}.audit.jsonl"
         self.report_path = self.logs_dir / f"{self.ticket_id}.report.json"
+        self._lock = threading.Lock()
 
     def record(self, entry: AuditEntry) -> None:
-        """Append a single audit entry and flush to disk."""
+        """Append a single audit entry atomically and flush to disk."""
         if entry.work_order is None:
             entry.work_order = self.ticket_id
         payload = entry.model_dump_json()
-        with open(self.log_path, "a", encoding="utf-8") as fh:
-            fh.write(payload + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        with self._lock:
+            with open(self.log_path, "a", encoding="utf-8") as fh:
+                fh.write(payload + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
 
     def save_report(self, report: TriageReport) -> Path:
         """Persist the latest intake report JSON snapshot."""
         report.report_path = str(self.report_path)
-        self.report_path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        with self._lock:
+            self.report_path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return self.report_path
 
 
@@ -73,7 +89,7 @@ def list_recent_tickets(logs_dir: Path = DEFAULT_LOGS_DIR, limit: int = 20) -> l
 
 def read_audit_entries(ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> list[AuditEntry]:
     """Read all recorded audit entries for a ticket."""
-    path = logs_dir / f"{sanitize_ticket_id(ticket_id)}.audit.jsonl"
+    path = Path(logs_dir) / f"{sanitize_ticket_id(ticket_id)}.audit.jsonl"
     if not path.exists():
         return []
     entries: list[AuditEntry] = []
@@ -81,3 +97,14 @@ def read_audit_entries(ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> lis
         if line.strip():
             entries.append(AuditEntry.model_validate_json(line))
     return entries
+
+
+def read_saved_report(ticket_id: str, logs_dir: Path = DEFAULT_LOGS_DIR) -> TriageReport | None:
+    """Read a previously persisted TriageReport for a ticket, if present."""
+    path = Path(logs_dir) / f"{sanitize_ticket_id(ticket_id)}.report.json"
+    if not path.exists():
+        return None
+    try:
+        return TriageReport.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None

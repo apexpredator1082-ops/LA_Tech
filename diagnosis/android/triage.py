@@ -1,21 +1,24 @@
-"""Read-only Android intake diagnostics via adb and fastboot."""
+"""Read-only Android intake diagnostics via adb and fastboot (parallelized for fast turnaround)."""
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
 from diagnosis.core.safety import run_readonly
 
 CATEGORY = "android"
+_PROP_LINE_RE = re.compile(r"^\[([^\]]+)\]:\s*\[(.*)\]$")
 
 
-def _run_tool(cmd: list[str], audit: AuditLogger, target_path: str | None = None) -> tuple[bool, str, str, bool]:
+def _run_tool(cmd: list[str], audit: AuditLogger, target_path: str | None = None, timeout: int = 5) -> tuple[bool, str, str, bool]:
     """Execute a read-only Android CLI command safely."""
     try:
-        res = run_readonly(cmd, audit=audit, category=CATEGORY, target_path=target_path, timeout=12)
+        res = run_readonly(cmd, audit=audit, category=CATEGORY, target_path=target_path, timeout=timeout)
         return (res.exit_code == 0, res.stdout, res.stderr, res.io_error_detected)
     except FileNotFoundError:
         return (False, "", f"Missing tool: {cmd[0]}", False)
@@ -49,6 +52,16 @@ def _parse_battery(output: str) -> dict[str, str]:
     return parsed
 
 
+def _parse_getprop_dump(output: str) -> dict[str, str]:
+    """Parse full `adb shell getprop` output (`[key]: [value]`) into a dict."""
+    props: dict[str, str] = {}
+    for line in output.splitlines():
+        m = _PROP_LINE_RE.match(line.strip())
+        if m:
+            props[m.group(1)] = m.group(2)
+    return props
+
+
 def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
     """Run rapid read-only Android triage via adb and fastboot."""
     checks: list[DiagnosticCheck] = []
@@ -60,51 +73,60 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             DiagnosticCheck(
                 name="android_tooling",
                 category=CATEGORY,
+                check_type="software",
                 status=Severity.WARN,
                 summary="Neither `adb` nor `fastboot` found in PATH.",
-                recommendation="Install android-tools (`pkg install android-tools`).",
+                recommendation="Install android-tools (`sudo apt install android-tools-adb android-tools-fastboot`).",
             )
         )
         return checks
 
     adb_devices: list[tuple[str, str, str]] = []
-    if adb_bin:
-        ok, out, err, io_err = _run_tool([adb_bin, "devices", "-l"], audit)
-        if io_err:
-            checks.append(
-                DiagnosticCheck(
-                    name="android_adb_bus",
-                    category=CATEGORY,
-                    status=Severity.HALT,
-                    summary="USB/I/O error communicating with ADB daemon.",
-                    details={"stderr": err.strip()},
-                )
-            )
-            return checks
-        if ok:
-            adb_devices = _parse_adb_devices(out)
-        else:
-            checks.append(
-                DiagnosticCheck(
-                    name="android_adb_server",
-                    category=CATEGORY,
-                    status=Severity.WARN,
-                    summary=f"ADB query error: {err.strip() or 'unknown'}",
-                    details={"stderr": err.strip()},
-                )
-            )
-
     fb_devices: list[str] = []
-    if fastboot_bin:
-        fb_ok, fb_out, _, _ = _run_tool([fastboot_bin, "devices"], audit)
-        if fb_ok:
-            fb_devices = [ln.strip() for ln in fb_out.splitlines() if ln.strip()]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_adb = pool.submit(_run_tool, [adb_bin, "devices", "-l"], audit) if adb_bin else None
+        f_fb = pool.submit(_run_tool, [fastboot_bin, "devices"], audit) if fastboot_bin else None
+
+        if f_adb is not None:
+            ok, out, err, io_err = f_adb.result()
+            if io_err:
+                checks.append(
+                    DiagnosticCheck(
+                        name="android_adb_bus",
+                        category=CATEGORY,
+                        check_type="hardware",
+                        status=Severity.HALT,
+                        summary="USB/I/O error communicating with ADB daemon.",
+                        details={"stderr": err.strip()},
+                    )
+                )
+                return checks
+            if ok:
+                adb_devices = _parse_adb_devices(out)
+            else:
+                checks.append(
+                    DiagnosticCheck(
+                        name="android_adb_server",
+                        category=CATEGORY,
+                        check_type="software",
+                        status=Severity.WARN,
+                        summary=f"ADB query error: {err.strip() or 'unknown'}",
+                        details={"stderr": err.strip()},
+                    )
+                )
+
+        if f_fb is not None:
+            fb_ok, fb_out, _, _ = f_fb.result()
+            if fb_ok:
+                fb_devices = [ln.strip() for ln in fb_out.splitlines() if ln.strip()]
 
     if not adb_devices and not fb_devices:
         checks.append(
             DiagnosticCheck(
                 name="android_device_detection",
                 category=CATEGORY,
+                check_type="hardware",
                 status=Severity.WARN,
                 summary="No Android device detected in ADB or Fastboot.",
                 recommendation="Connect USB cable, enable USB Debugging (or check Fastboot/Recovery mode).",
@@ -117,6 +139,7 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             DiagnosticCheck(
                 name="android_fastboot_detection",
                 category=CATEGORY,
+                check_type="software",
                 status=Severity.WARN,
                 summary=f"Device(s) in Fastboot/Bootloader mode: {len(fb_devices)}",
                 details={"fastboot_devices": fb_devices},
@@ -136,6 +159,7 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                 DiagnosticCheck(
                     name=f"android_state_{serial[:10]}",
                     category=CATEGORY,
+                    check_type="software",
                     status=sev,
                     summary=f"{serial} is '{state}' ({extra})".strip(),
                     details={"serial": serial, "state": state, "extra": extra},
@@ -144,30 +168,39 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             )
             continue
 
-        # Read-only properties
-        _, model_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "getprop", "ro.product.model"], audit, serial)
-        _, ver_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "getprop", "ro.build.version.release"], audit, serial)
-        _, patch_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "getprop", "ro.build.version.security_patch"], audit, serial)
-        _, vb_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "getprop", "ro.boot.verifiedbootstate"], audit, serial)
-        _, lock_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "getprop", "ro.boot.flash.locked"], audit, serial)
+        assert adb_bin is not None
+        # Single batched getprop + parallel battery, storage, and crashlog queries
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_props = pool.submit(_run_tool, [adb_bin, "-s", serial, "shell", "getprop"], audit, serial)
+            f_bat = pool.submit(_run_tool, [adb_bin, "-s", serial, "shell", "dumpsys", "battery"], audit, serial)
+            f_df = pool.submit(_run_tool, [adb_bin, "-s", serial, "shell", "df", "-h", "/data"], audit, serial)
+            f_crash = pool.submit(_run_tool, [adb_bin, "-s", serial, "logcat", "-d", "-b", "crash", "-t", "30"], audit, serial)
 
-        model = model_out.strip() or "Android Device"
-        rel = ver_out.strip() or "?"
-        vb = vb_out.strip() or "unknown"
-        locked = lock_out.strip() or "unknown"
+            _, props_out, _, _ = f_props.result()
+            bat_ok, bat_out, _, _ = f_bat.result()
+            df_ok, df_out, _, _ = f_df.result()
+            crash_ok, crash_out, _, _ = f_crash.result()
+
+        props = _parse_getprop_dump(props_out)
+        model = props.get("ro.product.model") or "Android Device"
+        rel = props.get("ro.build.version.release") or "?"
+        patch = props.get("ro.build.version.security_patch") or ""
+        vb = props.get("ro.boot.verifiedbootstate") or "unknown"
+        locked = props.get("ro.boot.flash.locked") or "unknown"
         vb_status = Severity.WARN if vb not in {"green", "unknown", ""} else Severity.OK
 
         checks.append(
             DiagnosticCheck(
                 name=f"android_identity_{serial[:10]}",
                 category=CATEGORY,
+                check_type="software",
                 status=vb_status,
                 summary=f"{model} | Android {rel} | verifiedboot={vb} | locked={locked}",
                 details={
                     "serial": serial,
                     "model": model,
                     "android_release": rel,
-                    "security_patch": patch_out.strip(),
+                    "security_patch": patch,
                     "verified_boot": vb,
                     "bootloader_locked": locked,
                 },
@@ -176,7 +209,6 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
         )
 
         # Battery check
-        bat_ok, bat_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "dumpsys", "battery"], audit, serial)
         if bat_ok and bat_out.strip():
             bat = _parse_battery(bat_out)
             level = int(bat["level"]) if bat.get("level", "").isdigit() else None
@@ -193,6 +225,7 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                 DiagnosticCheck(
                     name=f"android_battery_{serial[:10]}",
                     category=CATEGORY,
+                    check_type="hardware",
                     status=bat_sev,
                     summary=f"Battery: {level if level is not None else '?'}% | Temp: {temp_c if temp_c is not None else '?'}C | Health code: {bat.get('health', '?')}",
                     details={"level": level, "temp_c": temp_c, "raw": bat},
@@ -201,7 +234,6 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             )
 
         # /data storage check
-        df_ok, df_out, _, _ = _run_tool([adb_bin, "-s", serial, "shell", "df", "-h", "/data"], audit, serial)
         if df_ok and df_out.strip():
             lines = [ln.strip() for ln in df_out.splitlines() if ln.strip()]
             data_line = lines[-1] if len(lines) >= 2 else lines[0]
@@ -215,6 +247,7 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                 DiagnosticCheck(
                     name=f"android_storage_{serial[:10]}",
                     category=CATEGORY,
+                    check_type="software",
                     status=df_sev,
                     summary=f"/data usage: {pct}%" if pct is not None else data_line,
                     details={"df_line": data_line, "used_pct": pct},
@@ -223,13 +256,13 @@ def run_android_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
             )
 
         # Crash buffer dump
-        crash_ok, crash_out, _, _ = _run_tool([adb_bin, "-s", serial, "logcat", "-d", "-b", "crash", "-t", "30"], audit, serial)
         if crash_ok:
             fatal_lines = [ln for ln in crash_out.splitlines() if "FATAL EXCEPTION" in ln or "Fatal signal" in ln]
             checks.append(
                 DiagnosticCheck(
                     name=f"android_crashlog_{serial[:10]}",
                     category=CATEGORY,
+                    check_type="software",
                     status=Severity.WARN if fatal_lines else Severity.OK,
                     summary=f"Crash buffer fatal signatures: {len(fatal_lines)}",
                     details={"fatal_samples": fatal_lines[:8]},

@@ -1,6 +1,6 @@
 # LA Tech Subagent Playbook — Apple / iOS Diagnostics
 
-- **Parent Protocol:** `/home/wolf/LA_Tech/AGENT.md`
+- **Parent Protocol:** `../../AGENT.md`
 - **Scope:** Read-only triage for iPhone, iPad, and Apple devices via `libimobiledevice` (`idevice_id`, `ideviceinfo`, `idevicecrashreport`, `idevicediagnostics`).
 - **Compliance:** STRICT (Read-Only Default).
 

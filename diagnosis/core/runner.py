@@ -1,19 +1,36 @@
-"""Unified triage orchestrator across Apple, Android, PC, and Data Recovery."""
+"""Unified parallel triage orchestrator across iOS, macOS, Android, PC, and Data Recovery."""
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 from diagnosis.android.triage import run_android_triage
 from diagnosis.apple.triage import run_apple_triage
 from diagnosis.core.audit import DEFAULT_LOGS_DIR, AuditLogger
-from diagnosis.core.models import TriageReport, utc_now_iso
+from diagnosis.core.models import DiagnosticCheck, TriageReport, utc_now_iso
 from diagnosis.core.pipeline import PipelineAdapterPlaceholder, parse_work_order_input
 from diagnosis.data_recovery.triage import run_recovery_preflight
+from diagnosis.macos.triage import run_macos_triage
 from diagnosis.pc.triage import run_pc_triage
+from diagnosis.ps5.triage import run_ps5_triage
 
-VALID_TARGETS: tuple[str, ...] = ("apple", "android", "pc", "data_recovery")
+VALID_TARGETS: tuple[str, ...] = ("apple", "macos", "android", "pc", "ps5", "data_recovery")
+TARGET_ALIASES: dict[str, str] = {
+    "ios": "apple",
+    "iphone": "apple",
+    "ipad": "apple",
+    "mac": "macos",
+    "osx": "macos",
+    "console": "ps5",
+    "playstation": "ps5",
+    "recovery": "data_recovery",
+    "data-recovery": "data_recovery",
+    "linux": "pc",
+    "windows": "pc",
+}
 
 
 def generate_work_order(prefix: str = "WO") -> str:
@@ -35,16 +52,17 @@ def run_triage(
     source_path: str | None = None,
     dest_path: str | None = None,
     expected_id: str | None = None,
-    logs_dir: Path = DEFAULT_LOGS_DIR,
+    logs_dir: Path | None = None,
 ) -> TriageReport:
-    """Run selected read-only triage modules for a work order and persist audit log + report."""
-    chosen = [t.lower() for t in (targets or list(VALID_TARGETS))]
+    """Run selected read-only triage modules in parallel for a work order and persist audit log + report."""
+    t0 = time.perf_counter()
+    chosen = [t.lower().strip() for t in (targets or list(VALID_TARGETS))]
     if "all" in chosen or "auto" in chosen:
         chosen = list(VALID_TARGETS)
-    # Deduplicate while preserving order
+
     ordered_targets: list[str] = []
     for item in chosen:
-        alias = "data_recovery" if item in {"recovery", "data-recovery"} else item
+        alias = TARGET_ALIASES.get(item, item)
         if alias in VALID_TARGETS and alias not in ordered_targets:
             ordered_targets.append(alias)
     if not ordered_targets:
@@ -57,7 +75,8 @@ def run_triage(
     resolved_wo, parsed_qr = parse_work_order_input(raw_input)
     final_qr = qr_payload.strip() if qr_payload and qr_payload.strip() else parsed_qr
     pipeline_ref = PipelineAdapterPlaceholder().lookup_work_order(resolved_wo, qr_payload=final_qr)
-    audit = AuditLogger(ticket_id=resolved_wo, logs_dir=logs_dir)
+    effective_logs_dir = logs_dir if logs_dir is not None else DEFAULT_LOGS_DIR
+    audit = AuditLogger(ticket_id=resolved_wo, logs_dir=effective_logs_dir)
     report = TriageReport(
         work_order=resolved_wo,
         ticket_id=audit.ticket_id,
@@ -67,24 +86,58 @@ def run_triage(
         audit_log_path=str(audit.log_path),
     )
 
-    for target in ordered_targets:
+    def _run_one(target: str) -> list[DiagnosticCheck]:
         if target == "apple":
-            report.checks.extend(run_apple_triage(audit))
-        elif target == "android":
-            report.checks.extend(run_android_triage(audit))
-        elif target == "pc":
-            report.checks.extend(run_pc_triage(audit))
-        elif target == "data_recovery":
-            report.checks.extend(
-                run_recovery_preflight(
-                    audit,
-                    source_path=source_path,
-                    dest_path=dest_path,
-                    expected_id=expected_id,
-                )
+            return run_apple_triage(audit)
+        if target == "macos":
+            return run_macos_triage(audit)
+        if target == "android":
+            return run_android_triage(audit)
+        if target == "pc":
+            return run_pc_triage(audit)
+        if target == "ps5":
+            return run_ps5_triage(audit)
+        if target == "data_recovery":
+            return run_recovery_preflight(
+                audit,
+                source_path=source_path,
+                dest_path=dest_path,
+                expected_id=expected_id,
             )
+        return []
 
+    if len(ordered_targets) == 1:
+        report.checks.extend(_run_one(ordered_targets[0]))
+    else:
+        with ThreadPoolExecutor(max_workers=len(ordered_targets)) as pool:
+            futures = [(target, pool.submit(_run_one, target)) for target in ordered_targets]
+            for _, fut in futures:
+                report.checks.extend(fut.result())
+
+    report.duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
     report.finished_at = utc_now_iso()
     report.recompute_status()
+    report.estimated_time_to_fix = estimate_time_to_fix(report)
     audit.save_report(report)
     return report
+
+
+def estimate_time_to_fix(report: TriageReport) -> str:
+    """Compute a fast initial timeline estimate — no corrections performed until customer approves ETA."""
+    if report.halt_reasons or report.overall_status.value == "halt":
+        return "24–72 hrs (HALT triggered: hardware/data-recovery bench evaluation & customer approval required)"
+    flagged = [c for c in report.checks if c.status.value in {"warn", "critical"}]
+    if not flagged:
+        return "15–30 min (No critical hardware/software faults detected; confirm customer symptom before quoting)"
+    has_hw_crit = any(c.check_type == "hardware" and c.status.value == "critical" for c in flagged)
+    has_hw_warn = any(c.check_type == "hardware" for c in flagged)
+    has_sw_crit = any(c.check_type == "software" and c.status.value == "critical" for c in flagged)
+    if has_hw_crit:
+        return "2–4 hrs (Critical hardware fault detected — confirm part stock & customer ETA approval first)"
+    if has_hw_warn and has_sw_crit:
+        return "1–3 hrs (Hardware + critical software issue — backup & customer timeline approval required)"
+    if has_hw_warn:
+        return "1–2 hrs (Hardware inspection / component replacement — provide quote & timeline before repair)"
+    if has_sw_crit:
+        return "45–90 min (Critical software/storage issue — verify backup & timeline before corrections)"
+    return "30–60 min (Standard software/config triage — provide timeline before any corrections)"

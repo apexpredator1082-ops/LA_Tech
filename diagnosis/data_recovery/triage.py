@@ -47,6 +47,7 @@ def run_recovery_preflight(
         DiagnosticCheck(
             name="recovery_tooling",
             category=CATEGORY,
+            check_type="safety",
             status=Severity.OK if not missing else Severity.WARN,
             summary=f"Recovery tools ready: {', '.join(k for k, v in tools.items() if v) or 'none'}",
             details={"tools": tools, "missing": missing},
@@ -60,12 +61,13 @@ def run_recovery_preflight(
     dmesg_bin = shutil.which("dmesg")
     if dmesg_bin:
         try:
-            dmesg_res = run_readonly([dmesg_bin, "--level=err,crit,alert,emerg"], audit=audit, category=CATEGORY, timeout=5)
+            dmesg_res = run_readonly([dmesg_bin, "--level=err,crit,alert,emerg"], audit=audit, category=CATEGORY, timeout=4)
             if dmesg_res.exit_code == 0 and has_io_error_text(dmesg_res.stdout):
                 checks.append(
                     DiagnosticCheck(
                         name="recovery_kernel_io_scan",
                         category=CATEGORY,
+                        check_type="hardware",
                         status=Severity.HALT,
                         summary="Kernel log contains hardware I/O error or bad-sector markers.",
                         details={"sample": dmesg_res.stdout.splitlines()[-10:]},
@@ -84,12 +86,14 @@ def run_recovery_preflight(
                 [lsblk_bin, "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,FSTYPE,MOUNTPOINT,UUID,MODEL,SERIAL"],
                 audit=audit,
                 category=CATEGORY,
+                timeout=4,
             )
             if blk_res.io_error_detected:
                 checks.append(
                     DiagnosticCheck(
                         name="recovery_lsblk_scan",
                         category=CATEGORY,
+                        check_type="hardware",
                         status=Severity.HALT,
                         summary="I/O error detected while listing block devices.",
                         details={"stderr": blk_res.stderr.strip()},
@@ -106,6 +110,7 @@ def run_recovery_preflight(
             DiagnosticCheck(
                 name="recovery_preflight_scope",
                 category=CATEGORY,
+                check_type="safety",
                 status=Severity.OK,
                 summary="Baseline pre-flight environment checked (no source image/volume specified yet).",
                 details={"detected_block_devices": len(flat_devs)},
@@ -120,6 +125,7 @@ def run_recovery_preflight(
             DiagnosticCheck(
                 name="recovery_source_exists",
                 category=CATEGORY,
+                check_type="safety",
                 status=Severity.HALT,
                 summary=f"Source path not found: {source_path}",
                 recommendation="HALT per AGENT.md Section 4.2: verify source path/identifier.",
@@ -141,14 +147,21 @@ def run_recovery_preflight(
                 except (TypeError, ValueError):
                     source_bytes = 0
                 break
+        details_iso: dict[str, object] = {"block_device": matched_dev or {"path": str(src)}}
+        if dest_path:
+            out_img = Path(dest_path) / f"{audit.ticket_id}.img"
+            out_map = Path(dest_path) / f"{audit.ticket_id}.mapfile"
+            details_iso["hitl_imaging_template"] = f"ddrescue -f -n {src} {out_img} {out_map}"
+            details_iso["quarantine_note"] = "Display-only HITL template (never auto-executed). Keep destination quarantined off network shares."
         checks.append(
             DiagnosticCheck(
                 name="recovery_source_isolation",
                 category=CATEGORY,
+                check_type="safety",
                 status=Severity.WARN,
                 summary=f"Source '{source_path}' is a raw block device — only clone/read-only inspection allowed.",
-                details={"block_device": matched_dev or {"path": str(src)}},
-                recommendation="Never perform file carving/repair directly on source media; image to isolated destination first.",
+                details=details_iso,
+                recommendation="Never perform file carving/repair directly on source media; image to isolated destination first (HITL required).",
             )
         )
     elif src.is_file():
@@ -158,6 +171,7 @@ def run_recovery_preflight(
             DiagnosticCheck(
                 name="recovery_source_hash",
                 category=CATEGORY,
+                check_type="safety",
                 status=Severity.OK,
                 summary=f"Verified image '{src.name}' ({source_bytes} bytes) | SHA-256: {checksum[:16]}...",
                 details={"path": str(src), "size_bytes": source_bytes, "sha256": checksum},
@@ -169,6 +183,7 @@ def run_recovery_preflight(
                 DiagnosticCheck(
                     name="recovery_identifier_match",
                     category=CATEGORY,
+                    check_type="safety",
                     status=Severity.OK if matches else Severity.HALT,
                     summary="Image identifier/checksum matches pre-flight checklist."
                     if matches
@@ -189,6 +204,7 @@ def run_recovery_preflight(
             DiagnosticCheck(
                 name="recovery_identifier_match",
                 category=CATEGORY,
+                check_type="safety",
                 status=Severity.OK if matches else Severity.HALT,
                 summary="Block device identifier matches pre-flight checklist."
                 if matches
@@ -205,6 +221,7 @@ def run_recovery_preflight(
                 DiagnosticCheck(
                     name="recovery_destination_capacity",
                     category=CATEGORY,
+                    check_type="safety",
                     status=Severity.HALT,
                     summary=f"Destination directory does not exist: {dest_path}",
                     recommendation="HALT per AGENT.md Section 4.3/4.4: verify destination storage path.",
@@ -216,6 +233,7 @@ def run_recovery_preflight(
                 DiagnosticCheck(
                     name="recovery_destination_capacity",
                     category=CATEGORY,
+                    check_type="safety",
                     status=Severity.OK if ok else Severity.HALT,
                     summary=(
                         f"Destination capacity OK: {free_b / (1024**3):.2f} GiB free >= "

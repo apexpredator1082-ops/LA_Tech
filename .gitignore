@@ -3,4 +3,6 @@ __pycache__/
 .pytest_cache/
 diagnosis/logs/*.jsonl
 diagnosis/logs/*.json
+diagnosis/logs/manuals_cache/
 .venv/
+.env

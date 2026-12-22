@@ -1,4 +1,4 @@
-name: la-tech-diagnosis
+name: la-tech
 channels:
   - defaults
 dependencies:

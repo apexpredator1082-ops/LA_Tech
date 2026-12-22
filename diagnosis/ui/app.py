@@ -1,27 +1,45 @@
-"""FastAPI Web UI and JSON API for LA Tech rapid read-only diagnostics."""
+"""FastAPI Web UI and JSON API for LA Tech / PS5Guys rapid read-only diagnostics."""
 
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
-from diagnosis.core.audit import list_recent_tickets, read_audit_entries
+from diagnosis.core.ai_triage import synthesize_triage_with_ollama
+from diagnosis.core.audit import DEFAULT_LOGS_DIR, list_recent_tickets, read_audit_entries, read_saved_report
+from diagnosis.core.config import get_settings
+from diagnosis.core.manuals import (
+    extract_manual_suggestions,
+    fetch_ifixit_guide,
+    resolve_local_manual_path,
+    search_hardware_manuals,
+)
 from diagnosis.core.models import TriageReport
-from diagnosis.core.pipeline import PipelineAdapterPlaceholder
+from diagnosis.core.pipeline import (
+    PipelineAdapterPlaceholder,
+    WorkOrderSession,
+    build_pipeline_payload,
+    resolve_work_order_session,
+)
 from diagnosis.core.runner import run_triage
 from diagnosis.ui.servers import build_placeholder_router
 
 app = FastAPI(
-    title="LA Tech — Rapid Intake & Diagnosis Console",
-    description="Read-only hardware, iOS, Android, PC, and Data Recovery pre-flight console.",
-    version="0.1.0",
+    title="LA Tech — Rapid Intake & Hardware/Software Diagnosis Console",
+    description="Read-only iOS, macOS, Android, PC, PS5, and Data Recovery bench console.",
+    version="0.2.0",
 )
 app.include_router(build_placeholder_router())
+
+
+class WorkOrderResolveRequest(BaseModel):
+    """Raw work-order number or scanned QR payload to lock into the active bench session."""
+
+    input: str = Field(..., description="Work order number or QR payload")
 
 
 class TriageRequest(BaseModel):
@@ -38,29 +56,61 @@ class TriageRequest(BaseModel):
 
 @app.get("/api/health")
 def api_health() -> dict[str, object]:
-    """Return service health and CLI diagnostic tool readiness."""
+    """Return service health, Ollama configuration readiness (never exposing keys), and CLI tool readiness."""
+    settings = get_settings()
     tools = {
         name: bool(shutil.which(name))
-        for name in ("idevice_id", "ideviceinfo", "adb", "fastboot", "lsblk", "smartctl", "ddrescue", "sha256sum", "agy", "ollama", "hermes", "opencode")
+        for name in (
+            "idevice_id",
+            "ideviceinfo",
+            "adb",
+            "fastboot",
+            "lsblk",
+            "lsusb",
+            "smartctl",
+            "ddrescue",
+            "sha256sum",
+            "agy",
+            "ollama",
+        )
     }
-    return {"status": "ok", "mode": "read_only", "tools": tools}
+    return {
+        "status": "ok",
+        "mode": "read_only",
+        "ollama": {
+            "configured": settings.ollama_configured,
+            "has_api_key": bool(settings.ollama_api_key),
+            "model": settings.ollama_model,
+            "base_url": settings.ollama_base_url,
+        },
+        "tools": tools,
+    }
 
 
 @app.get("/api/pipeline")
 def api_pipeline_status() -> dict[str, object]:
-    """Placeholder endpoint for external shop work-order pipeline status."""
+    """Placeholder endpoint for external company work-order pipeline status."""
     adapter = PipelineAdapterPlaceholder()
     return {
         "connected": False,
         "provider": adapter.provider_name,
         "status": "pending_integration",
-        "note": "Work orders are stored locally until external pipeline connector is configured.",
+        "note": "Work orders are stored locally; use Copy Tech Notes or wire the company pipeline connector in diagnosis/core/pipeline.py.",
     }
+
+
+@app.post("/api/work-orders/resolve", response_model=WorkOrderSession)
+def api_resolve_work_order(req: WorkOrderResolveRequest) -> WorkOrderSession:
+    """Parse and lock a Work Order # or QR scan, returning any prior local report & audit count."""
+    try:
+        return resolve_work_order_session(req.input, logs_dir=DEFAULT_LOGS_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/triage", response_model=TriageReport)
 def api_triage(req: TriageRequest) -> TriageReport:
-    """Execute read-only triage for the selected domain(s) and return report."""
+    """Execute parallel read-only triage for the selected platform(s) and return report."""
     wo = (req.qr_payload or req.work_order or req.ticket_id or "").strip()
     if not wo:
         raise HTTPException(status_code=400, detail="Work order number or QR code scan is required before running diagnosis.")
@@ -77,13 +127,13 @@ def api_triage(req: TriageRequest) -> TriageReport:
 @app.get("/api/tickets")
 def api_tickets() -> list[dict[str, str]]:
     """List recent intake ticket reports."""
-    return list_recent_tickets(limit=30)
+    return list_recent_tickets(logs_dir=DEFAULT_LOGS_DIR, limit=30)
 
 
 @app.get("/api/tickets/{ticket_id}/audit")
 def api_ticket_audit(ticket_id: str) -> list[dict[str, object]]:
     """Return immutable audit entries for a specific ticket."""
-    entries = read_audit_entries(ticket_id)
+    entries = read_audit_entries(ticket_id, logs_dir=DEFAULT_LOGS_DIR)
     if not entries:
         raise HTTPException(status_code=404, detail=f"No audit entries found for '{ticket_id}'.")
     return [entry.model_dump() for entry in entries]
@@ -92,14 +142,70 @@ def api_ticket_audit(ticket_id: str) -> list[dict[str, object]]:
 @app.get("/api/tickets/{ticket_id}/report")
 def api_ticket_report(ticket_id: str) -> dict[str, object]:
     """Return saved JSON report for a specific ticket."""
-    import json
-
-    from diagnosis.core.audit import DEFAULT_LOGS_DIR, sanitize_ticket_id
-
-    path = Path(DEFAULT_LOGS_DIR) / f"{sanitize_ticket_id(ticket_id)}.report.json"
-    if not path.exists():
+    report = read_saved_report(ticket_id, logs_dir=DEFAULT_LOGS_DIR)
+    if report is None:
         raise HTTPException(status_code=404, detail=f"No report found for '{ticket_id}'.")
-    return json.loads(path.read_text(encoding="utf-8"))
+    data = report.model_dump()
+    data["manual_suggestions"] = extract_manual_suggestions(report)
+    data["pipeline_payload"] = build_pipeline_payload(report).model_dump()
+    return data
+
+
+@app.post("/api/tickets/{ticket_id}/pipeline-sync")
+def api_ticket_pipeline_sync(ticket_id: str) -> dict[str, object]:
+    """Return the structured company-pipeline payload and placeholder sync result."""
+    report = read_saved_report(ticket_id, logs_dir=DEFAULT_LOGS_DIR)
+    if report is None:
+        raise HTTPException(status_code=404, detail=f"No report found for '{ticket_id}'.")
+    payload = build_pipeline_payload(report)
+    adapter = PipelineAdapterPlaceholder()
+    return adapter.sync_report_stub(report.work_order, report.report_path or "", payload=payload)
+
+
+@app.post("/api/tickets/{ticket_id}/ai-summary")
+def api_ticket_ai_summary(ticket_id: str) -> dict[str, object]:
+    """Generate an on-demand hardware/software diagnosis brief via Ollama (.env OLLAMA_API_KEY)."""
+    report = read_saved_report(ticket_id, logs_dir=DEFAULT_LOGS_DIR)
+    if report is None:
+        raise HTTPException(status_code=404, detail=f"No report found for '{ticket_id}'.")
+    try:
+        return synthesize_triage_with_ollama(report)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Ollama AI summary unavailable ({type(exc).__name__}: {exc}). Check OLLAMA_BASE_URL / OLLAMA_API_KEY in .env.",
+        ) from exc
+
+
+@app.get("/api/manuals/search")
+def api_manuals_search(
+    q: str = Query(..., min_length=1, description="Device model and/or replacement part"),
+    platform: Optional[str] = Query(None, description="Platform hint: ios, macos, android, pc, ps5"),
+) -> dict[str, object]:
+    """Search local PDF manuals, iFixit replacement guides, and official OEM manual links."""
+    try:
+        return search_hardware_manuals(q, platform=platform)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/manuals/ifixit/{guide_id}")
+def api_manuals_ifixit_guide(guide_id: int) -> dict[str, object]:
+    """Fetch a full step-by-step iFixit hardware replacement guide (cached locally)."""
+    try:
+        return fetch_ifixit_guide(guide_id)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Unable to fetch iFixit guide {guide_id}: {exc}") from exc
+
+
+@app.get("/api/manuals/local/{filename}")
+def api_manuals_local_file(filename: str) -> FileResponse:
+    """Serve a local manual PDF/markdown file from diagnosis/manuals/."""
+    try:
+        path = resolve_local_manual_path(filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(path)
 
 
 DASHBOARD_HTML = """<!DOCTYPE html>
@@ -107,11 +213,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>LA Tech — Rapid Intake &amp; Diagnosis</title>
+<title>LA Tech // PS5Guys — Rapid Hardware &amp; Software Diagnosis</title>
 <style>
   :root {
     --brand-red: #C1383A;
     --brand-red-dark: #a62c2e;
+    --brand-blue: #4285F4;
     --bg: #f7f8fa;
     --panel: #ffffff;
     --panel-2: #fafafa;
@@ -125,11 +232,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     --star-gold: #FDC700;
     --ok: #34A853;
     --warn: #FBBC05;
-    --crit: #C1383A;
+    --crit: #EA4335;
     --halt: #a62c2e;
-    --card-shadow: 0px 0px 10px 0px rgba(0, 0, 0, 0.13);
+    --card-shadow: 0px 2px 12px rgba(0, 0, 0, 0.08);
     --radius-lg: 10px;
-    --radius-sm: 5px;
+    --radius-sm: 6px;
   }
   * { box-sizing: border-box; }
   body {
@@ -138,43 +245,65 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   }
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 16px 24px; border-bottom: 3px solid var(--brand-red); background: var(--header-bg); color: #ffffff;
+    padding: 15px 24px; border-bottom: 3px solid var(--brand-red); background: var(--header-bg); color: #ffffff;
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand h1 { margin: 0; font-size: 1.25rem; font-weight: 800; letter-spacing: 0.02em; color: #ffffff; }
+  .brand { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .brand h1 { margin: 0; font-size: 1.2rem; font-weight: 800; letter-spacing: 0.02em; color: #ffffff; }
   .brand-accent { color: var(--brand-red); }
   .pill {
-    font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
+    font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
     padding: 4px 10px; border-radius: 999px; border: 1px solid var(--brand-red);
     background: var(--brand-red); color: #ffffff;
   }
-  .layout {
-    max-width: 1140px; margin: 0 auto; padding: 22px 20px;
-    display: grid; grid-template-columns: 1fr 310px; gap: 20px;
+  .pill-dark {
+    background: #2c2c2e; border-color: #48484a; color: #e5e5ea;
   }
-  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+  .layout {
+    max-width: 1260px; margin: 0 auto; padding: 20px;
+    display: grid; grid-template-columns: 1fr 320px; gap: 20px;
+  }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg);
-    padding: 18px; box-shadow: var(--card-shadow);
+    padding: 18px; box-shadow: var(--card-shadow); margin-bottom: 18px;
   }
   .section-title {
-    font-size: 0.82rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em;
-    color: var(--brand-red); margin: 0 0 12px;
+    font-size: 0.8rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--brand-red); margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
-  .controls-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+  .controls-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   input[type="text"] {
     background: var(--panel); color: var(--text); border: 1px solid #d0d5dd;
-    border-radius: var(--radius-sm); padding: 9px 12px; font-size: 0.92rem; min-width: 210px; flex: 1;
+    border-radius: var(--radius-sm); padding: 10px 12px; font-size: 0.94rem; min-width: 220px; flex: 1;
   }
   input[type="text"]:focus { outline: 2px solid rgba(193, 56, 58, 0.25); border-color: var(--brand-red); }
-  .target-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin-bottom: 14px;
+  .btn {
+    cursor: pointer; border-radius: var(--radius-sm); padding: 10px 15px; font-weight: 700;
+    font-size: 0.86rem; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    transition: 0.14s ease; white-space: nowrap;
   }
+  .btn:hover { border-color: var(--brand-red); background: #ffffff; }
+  .btn-primary { background: var(--brand-red); border-color: var(--brand-red-dark); color: #ffffff; }
+  .btn-primary:hover { background: var(--brand-red-dark); }
+  .btn-dark { background: var(--header-bg); border-color: #3a3a3c; color: #ffffff; }
+  .btn-dark:hover { background: #333336; }
+  .btn-sm { padding: 6px 11px; font-size: 0.78rem; }
+  .wo-banner {
+    display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    background: #1d1d1f; color: #ffffff; border-left: 5px solid var(--brand-red);
+    border-radius: var(--radius-sm); padding: 12px 15px; margin-top: 12px;
+  }
+  .wo-banner.active { display: flex; }
+  .wo-meta { font-size: 0.8rem; color: #d1d1d1; }
+  .target-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 12px;
+  }
+  .target-grid.locked { opacity: 0.5; pointer-events: none; filter: grayscale(0.25); }
   .target-btn {
     cursor: pointer; text-align: left; background: var(--panel-2); color: var(--text);
     border: 1px solid var(--border); border-top: 3px solid var(--brand-red);
     border-radius: var(--radius-lg); padding: 14px; transition: 0.15s ease;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
   }
   .target-btn:hover {
     border-color: var(--brand-red); background: #ffffff; transform: translateY(-2px);
@@ -187,41 +316,55 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .target-btn.primary-scan .t-name,
   .target-btn.primary-scan .t-desc { color: #ffffff; opacity: 0.95; }
   .target-btn.running { opacity: 0.65; pointer-events: none; }
-  .target-btn .t-name { font-weight: 800; font-size: 1rem; margin-bottom: 4px; color: var(--text); }
-  .target-btn .t-desc { font-size: 0.78rem; color: var(--muted); }
+  .target-btn .t-name { font-weight: 800; font-size: 0.98rem; margin-bottom: 4px; color: var(--text); }
+  .target-btn .t-desc { font-size: 0.76rem; color: var(--muted); }
   .recovery-box {
     background: var(--surface-subtle); border: 1px dashed #ACACAC; border-radius: var(--radius-lg);
-    padding: 12px; margin-top: 8px;
+    padding: 12px; margin-top: 12px;
   }
   .recovery-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
   .tool-strip { display: flex; flex-wrap: wrap; gap: 6px; }
   .tool-chip {
-    font-size: 0.74rem; padding: 3px 8px; border-radius: var(--radius-sm);
+    font-size: 0.72rem; padding: 3px 8px; border-radius: var(--radius-sm);
     border: 1px solid #3f4145; background: var(--footer-bg); color: var(--footer-text);
   }
-  .tool-chip.ready { border-color: var(--ok); color: #ffffff; background: rgba(52, 168, 83, 0.25); }
+  .tool-chip.ready { border-color: var(--ok); color: #ffffff; background: rgba(52, 168, 83, 0.28); }
   .badge {
-    display: inline-block; font-size: 0.72rem; font-weight: 800; text-transform: uppercase;
-    padding: 3px 9px; border-radius: var(--radius-sm); letter-spacing: 0.05em;
+    display: inline-block; font-size: 0.7rem; font-weight: 800; text-transform: uppercase;
+    padding: 3px 8px; border-radius: var(--radius-sm); letter-spacing: 0.05em;
   }
   .b-ok { background: rgba(52, 168, 83, 0.14); color: #1e7e34; border: 1px solid rgba(52, 168, 83, 0.35); }
-  .b-warn { background: rgba(253, 199, 0, 0.25); color: #8a6400; border: 1px solid #FDC700; }
+  .b-warn { background: rgba(253, 199, 0, 0.25); color: #7a5800; border: 1px solid #FDC700; }
   .b-critical { background: rgba(193, 56, 58, 0.14); color: var(--brand-red-dark); border: 1px solid var(--brand-red); }
   .b-halt { background: var(--brand-red-dark); color: #ffffff; }
   .b-unknown { background: #ececec; color: var(--muted); }
+  .b-type { background: #eef2ff; color: #2b4580; border: 1px solid #c7d6ff; margin-right: 6px; }
+  .b-type-hw { background: #fff3e6; color: #8c4400; border: 1px solid #ffd5a8; }
+  .b-type-sf { background: #fdecec; color: var(--brand-red-dark); border: 1px solid #f5c2c2; }
+  .action-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; align-items: center; }
+  .filter-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .filter-pill {
+    cursor: pointer; font-size: 0.75rem; font-weight: 700; padding: 4px 10px;
+    border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+  }
+  .filter-pill.active { background: var(--header-bg); color: #ffffff; border-color: var(--header-bg); }
   .check-item {
     border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px 14px;
     margin-bottom: 10px; background: var(--panel-2);
   }
-  .check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
   .check-name { font-weight: 700; font-size: 0.92rem; color: var(--text); }
   .check-cat {
     font-size: 0.72rem; font-weight: 800; color: var(--brand-red);
-    text-transform: uppercase; margin-right: 8px;
+    text-transform: uppercase; margin-right: 6px;
   }
   .check-rec {
-    font-size: 0.84rem; color: #7a4f00; background: rgba(253, 199, 0, 0.16);
-    border-left: 3px solid var(--star-gold); padding: 5px 9px; border-radius: 4px; margin-top: 8px;
+    font-size: 0.84rem; color: #6e4700; background: rgba(253, 199, 0, 0.18);
+    border-left: 3px solid var(--star-gold); padding: 6px 10px; border-radius: 4px; margin-top: 8px;
+  }
+  .ai-box, .drawer-box {
+    background: #1f1f1f; color: #f3f3f3; border-left: 4px solid var(--brand-red);
+    border-radius: var(--radius-sm); padding: 14px; margin: 12px 0; font-size: 0.86rem; white-space: pre-wrap;
   }
   details { margin-top: 8px; }
   summary { cursor: pointer; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
@@ -238,51 +381,90 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     background: rgba(193, 56, 58, 0.12); border: 2px solid var(--brand-red-dark);
     border-radius: var(--radius-lg); padding: 12px; margin-bottom: 14px; color: var(--brand-red-dark);
   }
+  .manual-card {
+    border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;
+    margin-bottom: 8px; background: var(--panel-2);
+  }
+  .manual-card a { color: var(--brand-red); font-weight: 700; text-decoration: none; }
+  .manual-card a:hover { text-decoration: underline; }
+  .suggest-chip {
+    cursor: pointer; font-size: 0.76rem; padding: 4px 9px; border-radius: 999px;
+    background: rgba(193, 56, 58, 0.1); border: 1px solid var(--brand-red); color: var(--brand-red-dark);
+    font-weight: 700;
+  }
   footer {
-    max-width: 1140px; margin: 8px auto 24px; padding: 0 20px;
-    font-size: 0.78rem; color: var(--muted); display: flex; justify-content: space-between;
+    background: var(--footer-bg); color: var(--footer-text); padding: 14px 24px; margin-top: 20px;
+    font-size: 0.78rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  }
+  @media print {
+    header, aside, #step1Card, #manualsCard, .action-bar, .filter-pills, footer { display: none !important; }
+    .layout { display: block; padding: 0; }
+    .card { box-shadow: none; border: none; padding: 0; }
   }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <h1>LA Tech <span class="brand-accent">//</span> Rapid Intake &amp; Diagnosis</h1>
-    <span class="pill">STRICT Read-Only Mode</span>
+    <h1>LA Tech <span class="brand-accent">//</span> PS5Guys Bench Diagnosis</h1>
+    <span class="pill">STRICT Read-Only</span>
+    <span id="ollamaPill" class="pill pill-dark">Ollama: checking...</span>
   </div>
   <div id="toolStrip" class="tool-strip"></div>
 </header>
 
 <div class="layout">
   <main>
-    <div class="card" style="margin-bottom: 18px;">
-      <h2 class="section-title">1. Scan QR / Enter Work Order, Then Click Target</h2>
-      <div class="controls-row">
-        <input id="ticketInput" type="text" placeholder="Scan QR code or enter Work Order # (e.g. WO-1042) — required" autofocus />
-        <button type="button" class="target-btn" style="padding:9px 14px; border-top-width:1px;" onclick="fillTempWorkOrder()">
-          <span class="t-name" style="font-size:0.85rem;">Temp WO</span>
-        </button>
+    <div id="step1Card" class="card">
+      <div class="section-title">
+        <span>1. Work Order Intake (Required First)</span>
+        <span id="woStepHint" style="color:var(--muted); font-weight:600; text-transform:none;">Scan QR or type WO # and press Enter</span>
       </div>
-      <div class="target-grid">
+      <div class="controls-row">
+        <input id="ticketInput" type="text" placeholder="Scan QR code or enter Work Order # (e.g. WO-1042 or 1042)" autofocus />
+        <button type="button" class="btn btn-primary" onclick="lockWorkOrder()">Lock Work Order</button>
+        <button type="button" class="btn" onclick="fillTempWorkOrder()">Temp WO</button>
+      </div>
+
+      <div id="woBanner" class="wo-banner">
+        <div>
+          <strong style="font-size:1rem;">Active Work Order: <span id="activeWoText" style="color:var(--star-gold);"></span></strong>
+          <div id="activeWoMeta" class="wo-meta"></div>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="resetWorkOrder()">Next / Switch WO</button>
+      </div>
+
+      <div style="margin-top:16px;" class="section-title">
+        <span>2. Select Device Platform (Fast Parallel Hardware &amp; Software Scan)</span>
+      </div>
+      <div id="targetGrid" class="target-grid locked">
         <button class="target-btn primary-scan" onclick="runDiagnosis(['all'], this)">
           <div class="t-name">Full Bench Scan</div>
-          <div class="t-desc">Apple + Android + PC + Recovery pre-flight</div>
+          <div class="t-desc">All platforms in parallel (fastest)</div>
         </button>
-        <button class="target-btn" onclick="runDiagnosis(['apple'], this)">
-          <div class="t-name">Apple / iOS</div>
-          <div class="t-desc">ideviceinfo, battery, storage, trust state</div>
+        <button class="target-btn" onclick="runDiagnosis(['ios'], this)">
+          <div class="t-name">iOS (iPhone / iPad)</div>
+          <div class="t-desc">ideviceinfo, battery, storage, trust</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['macos'], this)">
+          <div class="t-name">macOS (Mac)</div>
+          <div class="t-desc">APFS/HFS+, DFU/Target Disk, SIP/batt</div>
         </button>
         <button class="target-btn" onclick="runDiagnosis(['android'], this)">
           <div class="t-name">Android</div>
-          <div class="t-desc">ADB/Fastboot, props, battery, /data, crashlog</div>
+          <div class="t-desc">Batched ADB, thermals, /data, crashlog</div>
         </button>
         <button class="target-btn" onclick="runDiagnosis(['pc'], this)">
-          <div class="t-name">PC / Linux</div>
-          <div class="t-desc">CPU, RAM, disks, lsblk, local AI tools</div>
+          <div class="t-name">PC (Linux / Win)</div>
+          <div class="t-desc">CPU, RAM, thermals, lsblk, lsusb</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['ps5'], this)">
+          <div class="t-name">PS5 / Console</div>
+          <div class="t-desc">UART adapter, USB bus, Orbis triage</div>
         </button>
         <button class="target-btn" onclick="runDiagnosis(['data_recovery'], this)">
           <div class="t-name">Data Recovery</div>
-          <div class="t-desc">Pre-flight, 1.5x capacity, SHA-256, I/O scan</div>
+          <div class="t-desc">1.5x space, SHA-256, I/O HALT scan</div>
         </button>
       </div>
 
@@ -297,29 +479,57 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
 
     <div id="resultsCard" class="card">
-      <h2 class="section-title">2. Assessment Output</h2>
-      <div id="resultsBody" style="color: var(--muted);">
-        Click any device or bench button above to run a read-only assessment in seconds.
+      <div class="section-title">
+        <span>3. Assessment Output</span>
+        <span id="speedBadge" style="color:var(--muted); font-weight:700; text-transform:none;"></span>
       </div>
+      <div id="resultsBody" style="color: var(--muted);">
+        Lock a Work Order # in Step 1, then click a platform card to run a parallel read-only hardware &amp; software assessment.
+      </div>
+    </div>
+
+    <div id="manualsCard" class="card">
+      <div class="section-title">
+        <span>4. Hardware Replacement Manuals (iFixit + OEM + Local PDFs)</span>
+      </div>
+      <div class="controls-row" style="margin-bottom:10px;">
+        <input id="manualQueryInput" type="text" placeholder="Search model &amp; part (e.g. iPhone 15 Pro battery, PS5 HDMI, MacBook Pro screen)" />
+        <button type="button" class="btn btn-primary" onclick="searchManuals()">Pull Manuals</button>
+      </div>
+      <div id="manualSuggestions" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;"></div>
+      <div id="manualsBody" style="color: var(--muted); font-size:0.86rem;">
+        Run a device diagnosis for automatic part suggestions, or search any device + component above.
+      </div>
+      <div id="guideDetailBox" style="display:none; margin-top:12px;"></div>
     </div>
   </main>
 
   <aside>
     <div class="card">
-      <h2 class="section-title">Recent Intake Tickets</h2>
+      <div class="section-title"><span>Recent Work Orders</span></div>
       <div id="ticketsList" style="color: var(--muted); font-size: 0.85rem;">Loading...</div>
     </div>
   </aside>
 </div>
 
 <footer>
-  <span>LA Tech Operational Safety Protocol — Zero-Destruction &amp; Audit-Logged</span>
-  <span>Every action SHA-256 &amp; JSONL recorded</span>
+  <span>LA Tech // PS5Guys Operational Safety Protocol — Zero-Destruction &amp; Audit-Logged</span>
+  <span>Read-Only Hardware &amp; Software Triage · Every Action SHA-256 &amp; JSONL Recorded</span>
 </footer>
 
 <script>
+let activeSession = null;
+let currentReport = null;
+let currentFilter = 'all';
+
 function badgeClass(status) {
   return 'badge b-' + (status || 'unknown').toLowerCase();
+}
+
+function typeBadgeClass(checkType) {
+  if (checkType === 'hardware') return 'badge b-type b-type-hw';
+  if (checkType === 'safety') return 'badge b-type b-type-sf';
+  return 'badge b-type';
 }
 
 function escapeHtml(str) {
@@ -327,6 +537,20 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+
+document.getElementById('ticketInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    lockWorkOrder();
+  }
+});
+
+document.getElementById('manualQueryInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    searchManuals();
+  }
+});
 
 async function loadHealth() {
   try {
@@ -336,6 +560,11 @@ async function loadHealth() {
     strip.innerHTML = Object.entries(data.tools || {}).map(([name, ready]) =>
       `<span class="tool-chip ${ready ? 'ready' : ''}">${escapeHtml(name)}</span>`
     ).join('');
+    const ol = data.ollama || {};
+    const pill = document.getElementById('ollamaPill');
+    pill.textContent = ol.configured
+      ? `Ollama: ${ol.model}${ol.has_api_key ? ' (key)' : ''}`
+      : 'Ollama: not configured';
   } catch (e) {
     console.error(e);
   }
@@ -347,41 +576,119 @@ async function loadTickets() {
     const res = await fetch('/api/tickets');
     const rows = await res.json();
     if (!rows.length) {
-      box.innerHTML = 'No intake tickets recorded yet.';
+      box.innerHTML = 'No work orders recorded yet.';
       return;
     }
     box.innerHTML = rows.map(r => `
       <div class="ticket-item" onclick="loadTicket('${escapeHtml(r.ticket_id)}')">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong>${escapeHtml(r.ticket_id)}</strong>
+          <strong>${escapeHtml(r.work_order || r.ticket_id)}</strong>
           <span class="${badgeClass(r.overall_status)}">${escapeHtml(r.overall_status)}</span>
         </div>
         <div style="font-size:0.75rem; color:var(--muted); margin-top:4px;">${escapeHtml(r.categories)}</div>
       </div>
     `).join('');
   } catch (e) {
-    box.innerHTML = 'Failed to load tickets.';
+    box.innerHTML = 'Failed to load work orders.';
   }
 }
 
-async function loadTicket(ticketId) {
+function fillTempWorkOrder() {
+  const now = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  document.getElementById('ticketInput').value = 'WO-' + now;
+  lockWorkOrder();
+}
+
+async function lockWorkOrder() {
+  const raw = document.getElementById('ticketInput').value.trim();
+  if (!raw) {
+    document.getElementById('woStepHint').textContent = 'Enter or scan a Work Order # first!';
+    document.getElementById('ticketInput').focus();
+    return;
+  }
+  try {
+    const res = await fetch('/api/work-orders/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: raw }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      document.getElementById('woStepHint').textContent = data.detail || 'Invalid work order';
+      return;
+    }
+    activeSession = data;
+    document.getElementById('activeWoText').textContent = data.work_order;
+    const metaParts = [
+      data.qr_payload ? 'QR Scanned' : 'Manual Entry',
+      data.has_existing_report ? `Prior status: ${data.last_overall_status.toUpperCase()} (${data.audit_entry_count} audit entries)` : 'New bench intake',
+      data.pipeline_status,
+    ];
+    document.getElementById('activeWoMeta').textContent = metaParts.join(' · ');
+    document.getElementById('woBanner').classList.add('active');
+    document.getElementById('targetGrid').classList.remove('locked');
+    document.getElementById('woStepHint').textContent = 'Work Order locked — select a platform below';
+    if (data.existing_report) {
+      await loadTicket(data.ticket_id, false);
+    }
+  } catch (e) {
+    document.getElementById('woStepHint').textContent = 'Failed to resolve Work Order: ' + e;
+  }
+}
+
+function resetWorkOrder() {
+  activeSession = null;
+  currentReport = null;
+  document.getElementById('ticketInput').value = '';
+  document.getElementById('woBanner').classList.remove('active');
+  document.getElementById('targetGrid').classList.add('locked');
+  document.getElementById('woStepHint').textContent = 'Scan QR or type WO # and press Enter';
+  document.getElementById('speedBadge').textContent = '';
+  document.getElementById('resultsBody').innerHTML = 'Ready for next Work Order — scan QR or enter WO # above.';
+  document.getElementById('manualSuggestions').innerHTML = '';
+  document.getElementById('ticketInput').focus();
+}
+
+async function loadTicket(ticketId, lockToo = true) {
   const res = await fetch('/api/tickets/' + encodeURIComponent(ticketId) + '/report');
   if (!res.ok) return;
   const report = await res.json();
+  if (lockToo) {
+    document.getElementById('ticketInput').value = report.work_order || report.ticket_id;
+    activeSession = { work_order: report.work_order || report.ticket_id, ticket_id: report.ticket_id, qr_payload: report.qr_payload };
+    document.getElementById('activeWoText').textContent = activeSession.work_order;
+    document.getElementById('activeWoMeta').textContent = 'Loaded from local intake history';
+    document.getElementById('woBanner').classList.add('active');
+    document.getElementById('targetGrid').classList.remove('locked');
+  }
   renderReport(report);
 }
 
+function setFilter(kind) {
+  currentFilter = kind;
+  if (currentReport) renderReport(currentReport);
+}
+
 function renderReport(report) {
+  currentReport = report;
   const body = document.getElementById('resultsBody');
+  document.getElementById('speedBadge').textContent = report.duration_ms ? `Completed in ${report.duration_ms} ms` : '';
+
   const haltHtml = (report.halt_reasons && report.halt_reasons.length)
     ? `<div class="halt-banner"><strong>HALT CONDITIONS TRIGGERED</strong><ul>${report.halt_reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul></div>`
     : '';
 
-  const checksHtml = (report.checks || []).map(chk => `
+  const allChecks = report.checks || [];
+  const visibleChecks = currentFilter === 'all'
+    ? allChecks
+    : allChecks.filter(c => (c.check_type || 'hardware') === currentFilter);
+
+  const checksHtml = visibleChecks.map(chk => `
     <div class="check-item">
       <div class="check-head">
         <div>
           <span class="check-cat">${escapeHtml(chk.category)}</span>
+          <span class="${typeBadgeClass(chk.check_type)}">${escapeHtml(chk.check_type || 'hardware')}</span>
           <span class="check-name">${escapeHtml(chk.name)}</span>
         </div>
         <span class="${badgeClass(chk.status)}">${escapeHtml(chk.status)}</span>
@@ -393,40 +700,61 @@ function renderReport(report) {
   `).join('');
 
   body.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
       <div>
         <strong>Work Order:</strong> ${escapeHtml(report.work_order || report.ticket_id)}
         <span style="color:var(--muted); font-size:0.8rem; margin-left:8px;">Pipeline: ${escapeHtml(report.pipeline_status || 'pending')}</span>
-        <span style="color:var(--muted); font-size:0.8rem; margin-left:8px;">Audit: ${escapeHtml(report.audit_log_path)}</span>
       </div>
       <span class="${badgeClass(report.overall_status)}">${escapeHtml(report.overall_status)}</span>
     </div>
+    <div class="check-rec" style="margin-bottom:10px; border-left-color:var(--brand-red); background:rgba(193,56,58,0.08); color:var(--text);">
+      <strong>NO CORRECTIONS UNTIL TIMELINE APPROVED</strong> ·
+      <strong>Estimated Time to Fix:</strong> ${escapeHtml(report.estimated_time_to_fix || 'Pending review')}
+    </div>
+    <div class="action-bar">
+      <button type="button" class="btn btn-primary btn-sm" onclick="runAiSummary()">AI Summary (Ollama)</button>
+      <button type="button" class="btn btn-dark btn-sm" onclick="copyTechNotes()">Copy Tech Notes</button>
+      <button type="button" class="btn btn-sm" onclick="previewPipelineSync()">Pipeline Sync</button>
+      <button type="button" class="btn btn-sm" onclick="toggleAuditLog()">View Audit Log</button>
+      <button type="button" class="btn btn-sm" onclick="window.print()">Print Intake Sheet</button>
+      <button type="button" class="btn btn-sm" onclick="downloadReportJson()">Download JSON</button>
+    </div>
+    <div id="aiSummarySlot"></div>
+    <div id="auditDrawerSlot"></div>
+    <div id="pipelineSlot"></div>
+    <div class="filter-pills">
+      ${['all', 'hardware', 'software', 'safety'].map(f =>
+        `<button type="button" class="filter-pill ${currentFilter === f ? 'active' : ''}" onclick="setFilter('${f}')">${f.toUpperCase()}</button>`
+      ).join('')}
+    </div>
     ${haltHtml}
-    ${checksHtml}
+    ${checksHtml || '<div style="color:var(--muted);">No checks match this filter.</div>'}
   `;
-}
 
-function fillTempWorkOrder() {
-  const now = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  document.getElementById('ticketInput').value = 'WO-' + now;
+  // Populate auto-suggested hardware replacement manual chips
+  const sugBox = document.getElementById('manualSuggestions');
+  const suggestions = report.manual_suggestions || [];
+  if (suggestions.length) {
+    sugBox.innerHTML = '<span style="font-size:0.76rem; color:var(--muted); align-self:center;">Auto-suggested:</span>' +
+      suggestions.map(s =>
+        `<button type="button" class="suggest-chip" onclick="quickManualSearch('${escapeHtml(s.query)}', '${escapeHtml(s.platform)}')">${escapeHtml(s.query)}</button>`
+      ).join('');
+  }
 }
 
 async function runDiagnosis(targets, btn) {
-  const woInput = document.getElementById('ticketInput').value.trim();
-  if (!woInput) {
-    document.getElementById('resultsBody').innerHTML =
-      '<span style="color:var(--crit); font-weight:700;">Scan a QR code or enter a Work Order number first before starting diagnosis.</span>';
-    document.getElementById('ticketInput').focus();
-    return;
+  if (!activeSession) {
+    await lockWorkOrder();
+    if (!activeSession) return;
   }
   const allBtns = document.querySelectorAll('.target-btn');
   allBtns.forEach(b => b.classList.add('running'));
-  document.getElementById('resultsBody').innerHTML = 'Running read-only triage...';
+  document.getElementById('resultsBody').innerHTML = 'Running parallel read-only hardware &amp; software triage...';
   try {
     const payload = {
       targets,
-      work_order: woInput,
-      qr_payload: (woInput.startsWith('{') || woInput.startsWith('http') || woInput.includes(':') || woInput.includes('=')) ? woInput : null,
+      work_order: activeSession.work_order,
+      qr_payload: activeSession.qr_payload || null,
       source_path: document.getElementById('sourceInput').value.trim() || null,
       dest_path: document.getElementById('destInput').value.trim() || null,
       expected_id: document.getElementById('expectedIdInput').value.trim() || null,
@@ -442,12 +770,146 @@ async function runDiagnosis(targets, btn) {
         `<span style="color:var(--crit); font-weight:700;">${escapeHtml(report.detail || 'Triage error')}</span>`;
       return;
     }
-    renderReport(report);
+    // Fetch enriched report with manual suggestions + pipeline payload
+    await loadTicket(report.ticket_id, false);
     loadTickets();
   } catch (e) {
     document.getElementById('resultsBody').innerHTML = `<span style="color:var(--crit);">Triage request failed: ${escapeHtml(e)}</span>`;
   } finally {
     allBtns.forEach(b => b.classList.remove('running'));
+  }
+}
+
+async function runAiSummary() {
+  if (!currentReport) return;
+  const slot = document.getElementById('aiSummarySlot');
+  slot.innerHTML = '<div class="ai-box">Generating fast Ollama hardware/software diagnosis brief...</div>';
+  try {
+    const res = await fetch('/api/tickets/' + encodeURIComponent(currentReport.ticket_id) + '/ai-summary', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) {
+      slot.innerHTML = `<div class="ai-box">AI Summary unavailable: ${escapeHtml(data.detail || 'error')}</div>`;
+      return;
+    }
+    slot.innerHTML = `<div class="ai-box"><strong>Ollama AI Bench Brief (${escapeHtml(data.model)})</strong>\n\n${escapeHtml(data.summary)}</div>`;
+  } catch (e) {
+    slot.innerHTML = `<div class="ai-box">AI Summary request failed: ${escapeHtml(e)}</div>`;
+  }
+}
+
+async function copyTechNotes() {
+  if (!currentReport) return;
+  let notes = currentReport.pipeline_payload && currentReport.pipeline_payload.tech_notes;
+  if (!notes) {
+    const res = await fetch('/api/tickets/' + encodeURIComponent(currentReport.ticket_id) + '/pipeline-sync', { method: 'POST' });
+    const data = await res.json();
+    notes = data.payload && data.payload.tech_notes;
+  }
+  if (notes && navigator.clipboard) {
+    await navigator.clipboard.writeText(notes);
+    document.getElementById('pipelineSlot').innerHTML = '<div class="check-rec">Copied formatted technician diagnosis notes to clipboard — ready to paste into the company pipeline.</div>';
+  }
+}
+
+async function previewPipelineSync() {
+  if (!currentReport) return;
+  const slot = document.getElementById('pipelineSlot');
+  const res = await fetch('/api/tickets/' + encodeURIComponent(currentReport.ticket_id) + '/pipeline-sync', { method: 'POST' });
+  const data = await res.json();
+  slot.innerHTML = `<div class="drawer-box"><strong>Company Pipeline Sync (${escapeHtml(data.provider)})</strong>\nStatus: ${escapeHtml(data.note)}\n\n${escapeHtml(JSON.stringify(data.payload, null, 2))}</div>`;
+}
+
+async function toggleAuditLog() {
+  if (!currentReport) return;
+  const slot = document.getElementById('auditDrawerSlot');
+  if (slot.innerHTML.trim()) {
+    slot.innerHTML = '';
+    return;
+  }
+  const res = await fetch('/api/tickets/' + encodeURIComponent(currentReport.ticket_id) + '/audit');
+  const entries = await res.json();
+  const rows = (Array.isArray(entries) ? entries : []).map(e =>
+    `${e.timestamp_utc} | ${e.category} | ${e.action} | ${(e.command || []).join(' ') || e.target_path || e.note || '-'} | sha256=${(e.sha256 || '-').slice(0, 12)}`
+  ).join('\n');
+  slot.innerHTML = `<div class="drawer-box"><strong>Immutable Audit Log (${entries.length || 0} entries)</strong>\n${escapeHtml(rows)}</div>`;
+}
+
+function downloadReportJson() {
+  if (!currentReport) return;
+  const blob = new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${currentReport.ticket_id || 'report'}.report.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function quickManualSearch(query, platform) {
+  document.getElementById('manualQueryInput').value = query;
+  searchManuals(platform);
+}
+
+async function searchManuals(platform = '') {
+  const q = document.getElementById('manualQueryInput').value.trim();
+  if (!q) return;
+  const body = document.getElementById('manualsBody');
+  document.getElementById('guideDetailBox').style.display = 'none';
+  body.innerHTML = 'Pulling hardware replacement manuals...';
+  try {
+    const url = `/api/manuals/search?q=${encodeURIComponent(q)}${platform ? '&platform=' + encodeURIComponent(platform) : ''}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    const localHtml = (data.local_manuals || []).map(m =>
+      `<div class="manual-card"><strong>[LOCAL PDF]</strong> <a href="${escapeHtml(m.url)}" target="_blank">${escapeHtml(m.filename)}</a></div>`
+    ).join('');
+    const guidesHtml = (data.ifixit_guides || []).map(g =>
+      `<div class="manual-card">
+        <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+          <a href="${escapeHtml(g.url)}" target="_blank">${escapeHtml(g.title)}</a>
+          ${g.guide_id ? `<button type="button" class="btn btn-sm" onclick="openIfixitGuide(${g.guide_id})">View Steps</button>` : ''}
+        </div>
+        ${g.summary ? `<div style="font-size:0.78rem; color:var(--muted); margin-top:4px;">${escapeHtml(g.summary)}</div>` : ''}
+      </div>`
+    ).join('');
+    const oemHtml = (data.oem_links || []).map(l =>
+      `<div class="manual-card"><strong>${escapeHtml(l.source)}:</strong> <a href="${escapeHtml(l.url)}" target="_blank">${escapeHtml(l.title)}</a></div>`
+    ).join('');
+    body.innerHTML = `
+      <div style="font-size:0.78rem; color:var(--muted); margin-bottom:8px;">
+        Resolved query: <strong>${escapeHtml(data.normalized_query)}</strong> · iFixit source: ${escapeHtml(data.source_status)}
+      </div>
+      ${localHtml}
+      ${guidesHtml}
+      ${oemHtml}
+    `;
+  } catch (e) {
+    body.innerHTML = `<span style="color:var(--crit);">Manual lookup failed: ${escapeHtml(e)}</span>`;
+  }
+}
+
+async function openIfixitGuide(guideId) {
+  const box = document.getElementById('guideDetailBox');
+  box.style.display = 'block';
+  box.innerHTML = '<div class="drawer-box">Loading step-by-step hardware replacement guide...</div>';
+  try {
+    const res = await fetch('/api/manuals/ifixit/' + encodeURIComponent(guideId));
+    const g = await res.json();
+    if (!res.ok) {
+      box.innerHTML = `<div class="drawer-box">${escapeHtml(g.detail || 'Guide unavailable')}</div>`;
+      return;
+    }
+    const stepsText = (g.steps || []).map(s =>
+      `Step ${s.number}: ${s.title}\n` + (s.instructions || []).map(i => `  - ${i}`).join('\n')
+    ).join('\n\n');
+    box.innerHTML = `<div class="drawer-box"><strong>${escapeHtml(g.title)}</strong> (${escapeHtml(g.difficulty)} · ${escapeHtml(g.time_required)})
+Tools: ${escapeHtml((g.tools || []).join(', ') || 'See guide')}
+Parts: ${escapeHtml((g.parts || []).join(', ') || 'See guide')}
+Link: ${escapeHtml(g.url)}
+
+${escapeHtml(stepsText)}</div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="drawer-box">Failed to load guide: ${escapeHtml(e)}</div>`;
   }
 }
 
@@ -461,5 +923,5 @@ loadTickets();
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    """Serve the self-contained LA Tech rapid-intake Web UI."""
+    """Serve the self-contained LA Tech / PS5Guys rapid-intake Web UI."""
     return HTMLResponse(content=DASHBOARD_HTML)

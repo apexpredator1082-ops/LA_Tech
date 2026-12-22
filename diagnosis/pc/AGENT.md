@@ -1,6 +1,6 @@
 # LA Tech Subagent Playbook — PC / Linux Diagnostics
 
-- **Parent Protocol:** `/home/wolf/LA_Tech/AGENT.md`
+- **Parent Protocol:** `../../AGENT.md`
 - **Scope:** Read-only system, hardware, storage, thermal, and local AI-stack assessment on Linux/PC hosts.
 - **Compliance:** STRICT (Read-Only Default).
 

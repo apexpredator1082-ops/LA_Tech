@@ -1,0 +1,16 @@
+[Unit]
+Description=LA Tech Rapid Hardware & Software Diagnosis Console (Read-Only)
+After=network-online.target usbmuxd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+Environment=PYTHONUNBUFFERED=1
+ExecStart=__REPO_DIR__/diagnosis/la-diag serve --host __BIND_HOST__ --port __PORT__
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

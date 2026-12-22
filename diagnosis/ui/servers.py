@@ -1,4 +1,4 @@
-"""Placeholder registry and configuration for LA Tech FastAPI diagnostic servers."""
+"""Registry and configuration for LA Tech FastAPI diagnostic servers."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ from typing import Literal
 
 from fastapi import APIRouter
 
-NodeRole = Literal["bench-local", "node-53", "recovery-station"]
+NodeRole = Literal["bench-local", "shop-lan", "node-53", "recovery-station"]
 
 
 @dataclass(frozen=True)
 class FastAPIServerTarget:
-    """Configuration placeholder for a deployable FastAPI diagnosis server."""
+    """Configuration target for a deployable FastAPI diagnosis server."""
 
     name: str
     role: NodeRole
@@ -25,26 +25,34 @@ class FastAPIServerTarget:
 
 DEFAULT_FASTAPI_SERVERS: tuple[FastAPIServerTarget, ...] = (
     FastAPIServerTarget(
-        name="la-tech-bench-local",
+        name="la-tech-shop-local",
         role="bench-local",
         host="127.0.0.1",
         port=8765,
         app_import="diagnosis.ui.app:app",
-        notes="Primary local workstation FastAPI intake server.",
+        notes="Standalone shop bench workstation (localhost-only default).",
+    ),
+    FastAPIServerTarget(
+        name="la-tech-shop-lan",
+        role="shop-lan",
+        host="0.0.0.0",
+        port=8765,
+        app_import="diagnosis.ui.app:app",
+        notes="Shop LAN bench console accessible by local bench tablets/workstations.",
     ),
     FastAPIServerTarget(
         name="la-tech-node-53",
         role="node-53",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8765,
         app_import="diagnosis.ui.app:app",
-        notes="Placeholder target for .53 Linux bench node once pulled from repo.",
+        notes="Build & verification site (.53) for developing and pushing repo updates.",
     ),
 )
 
 
 def build_placeholder_router() -> APIRouter:
-    """Return a placeholder APIRouter listing registered FastAPI server targets."""
+    """Return an APIRouter listing registered FastAPI server targets."""
     router = APIRouter(prefix="/api/servers", tags=["servers"])
 
     @router.get("")

@@ -1,6 +1,6 @@
 # LA Tech Subagent Playbook — Android Diagnostics
 
-- **Parent Protocol:** `/home/wolf/LA_Tech/AGENT.md`
+- **Parent Protocol:** `../../AGENT.md`
 - **Scope:** Read-only triage for Android devices via `adb` and `fastboot`.
 - **Compliance:** STRICT (Read-Only Default).
 

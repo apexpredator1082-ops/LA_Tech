@@ -14,8 +14,10 @@ from rich.panel import Panel
 from rich.table import Table
 
 from diagnosis.core.audit import DEFAULT_LOGS_DIR, AuditLogger, list_recent_tickets, read_audit_entries
+from diagnosis.core.config import get_settings
+from diagnosis.core.manuals import search_hardware_manuals
 from diagnosis.core.models import Severity
-from diagnosis.core.pipeline import PipelineAdapterPlaceholder
+from diagnosis.core.pipeline import PipelineAdapterPlaceholder, resolve_work_order_session
 from diagnosis.core.runner import generate_work_order, run_triage
 from diagnosis.core.safety import sha256_file
 
@@ -41,7 +43,7 @@ def triage(
         "all",
         "--target",
         "-t",
-        help="Target domain: all, apple, android, pc, data_recovery (comma-separated allowed).",
+        help="Target domain: all, ios/apple, macos, android, pc, ps5, data_recovery (comma-separated allowed).",
     ),
     work_order: Optional[str] = typer.Option(None, "--work-order", "-w", help="Work order number (required before diagnosis)."),
     qr: Optional[str] = typer.Option(None, "--qr", "-q", help="Raw QR code scan payload containing work order."),
@@ -59,6 +61,13 @@ def triage(
         else:
             console.print("[bold red]Work order number required.[/bold red] Pass --work-order <WO> or --qr <payload>.")
             raise typer.Exit(code=1)
+
+    session = resolve_work_order_session(wo_input)
+    if not json_out and session.has_existing_report:
+        console.print(
+            f"[dim]Returning Work Order:[/dim] [cyan]{session.work_order}[/cyan] "
+            f"(prior status: {session.last_overall_status}, audit entries: {session.audit_entry_count})"
+        )
 
     targets = [part.strip() for part in target.split(",") if part.strip()]
     report = run_triage(
@@ -78,15 +87,17 @@ def triage(
     console.print(
         Panel.fit(
             f"[bold]LA Tech Intake Triage[/bold] | Work Order: [cyan]{report.work_order}[/cyan] | "
+            f"Time: [bold]{report.duration_ms}ms[/bold] | "
             f"Overall: [{banner_style}] {report.overall_status.value.upper()} [/{banner_style}]",
-            border_style="cyan",
+            border_style="red",
         )
     )
 
-    table = Table(show_header=True, header_style="bold magenta", expand=True)
+    table = Table(show_header=True, header_style="bold red", expand=True)
     table.add_column("Domain", width=14)
+    table.add_column("Type", width=10)
     table.add_column("Status", width=10)
-    table.add_column("Check", width=26)
+    table.add_column("Check", width=24)
     table.add_column("Summary & Recommendation")
 
     for chk in report.checks:
@@ -94,7 +105,7 @@ def triage(
         msg = chk.summary
         if chk.recommendation:
             msg = f"{msg}\n[dim]Next:[/dim] {chk.recommendation}"
-        table.add_row(chk.category, f"[{st}]{chk.status.value.upper()}[/{st}]", chk.name, msg)
+        table.add_row(chk.category, chk.check_type.upper(), f"[{st}]{chk.status.value.upper()}[/{st}]", chk.name, msg)
 
     console.print(table)
     if report.halt_reasons:
@@ -112,18 +123,47 @@ def triage(
 
 
 @app.command()
+def manuals(
+    query: str = typer.Argument(..., help="Device model and/or part (e.g. 'iPhone 15 Pro battery')."),
+    platform: Optional[str] = typer.Option(None, "--platform", "-p", help="Platform hint: ios, macos, android, pc, ps5."),
+) -> None:
+    """Search hardware replacement manuals (local library, iFixit API, and OEM links)."""
+    result = search_hardware_manuals(query, platform=platform)
+    console.print(
+        Panel.fit(
+            f"[bold]Query:[/bold] {result['normalized_query']} | [bold]Source:[/bold] {result['source_status']}",
+            title="LA Tech Hardware Replacement Manuals",
+            border_style="red",
+        )
+    )
+    if result["local_manuals"]:
+        console.print("[bold green]Local Manuals:[/bold green]")
+        for item in result["local_manuals"]:
+            console.print(f"  • {item['filename']} ({item['size_bytes']} bytes)")
+    if result["ifixit_guides"]:
+        console.print("[bold cyan]iFixit Guides:[/bold cyan]")
+        for g in result["ifixit_guides"]:
+            console.print(f"  • [{g.get('guide_id')}] {g.get('title')} — {g.get('url')}")
+    console.print("[bold yellow]OEM & Support Links:[/bold yellow]")
+    for link in result["oem_links"]:
+        console.print(f"  • {link['source']}: {link['url']}")
+
+
+@app.command()
 def tools() -> None:
-    """Check readiness of Apple, Android, PC, Recovery, and AI tools."""
-    table = Table(title="LA Tech Diagnostic Tool Readiness", show_header=True, header_style="bold cyan")
+    """Check readiness of iOS, macOS, Android, PC, PS5, Recovery, and AI tools."""
+    table = Table(title="LA Tech Diagnostic Tool Readiness", show_header=True, header_style="bold red")
     table.add_column("Domain", width=15)
-    table.add_column("Tool", width=16)
+    table.add_column("Tool", width=18)
     table.add_column("Status", width=10)
     table.add_column("Path")
 
     inventory = [
-        ("apple", ("idevice_id", "ideviceinfo", "idevicecrashreport")),
+        ("ios/apple", ("idevice_id", "ideviceinfo", "idevicecrashreport", "idevicediagnostics")),
+        ("macos", ("lsusb", "lsblk", "sw_vers", "diskutil")),
         ("android", ("adb", "fastboot")),
         ("pc", ("lsblk", "lsusb", "lspci", "smartctl")),
+        ("ps5", ("lsusb", "screen")),
         ("data_recovery", ("sha256sum", "ddrescue")),
         ("ai_stack", ("agy", "ollama", "hermes", "opencode")),
     ]
@@ -166,7 +206,7 @@ def logs(
         if not entries:
             console.print(f"[yellow]No audit entries found for ticket '{ticket}'.[/yellow]")
             return
-        table = Table(title=f"Audit Log: {ticket}", show_header=True, header_style="bold cyan")
+        table = Table(title=f"Audit Log: {ticket}", show_header=True, header_style="bold red")
         table.add_column("Timestamp (UTC)", width=28)
         table.add_column("Category", width=14)
         table.add_column("Action", width=16)
@@ -181,7 +221,7 @@ def logs(
     if not tickets:
         console.print("[yellow]No intake tickets recorded yet.[/yellow]")
         return
-    table = Table(title="Recent LA Tech Intake Tickets", show_header=True, header_style="bold cyan")
+    table = Table(title="Recent LA Tech Intake Tickets", show_header=True, header_style="bold red")
     table.add_column("Ticket ID")
     table.add_column("Status")
     table.add_column("Categories")
@@ -200,19 +240,22 @@ def pipeline() -> None:
             f"[bold]Pipeline Provider:[/bold] {adapter.provider_name}\n"
             "[bold]Status:[/bold] [yellow]Pending integration — work orders saved locally in diagnosis/logs/[/yellow]",
             title="LA Tech Pipeline Connector",
-            border_style="cyan",
+            border_style="red",
         )
     )
 
 
 @app.command()
 def serve(
-    host: str = typer.Option("127.0.0.1", "--host", help="Bind host (default localhost for safety)."),
-    port: int = typer.Option(8765, "--port", "-p", help="HTTP port for the Web UI."),
+    host: Optional[str] = typer.Option(None, "--host", help="Bind host (defaults to LA_TECH_HOST or 127.0.0.1)."),
+    port: Optional[int] = typer.Option(None, "--port", "-p", help="HTTP port (defaults to LA_TECH_PORT or 8765)."),
 ) -> None:
     """Launch the LA Tech rapid-intake Web UI."""
-    console.print(f"[bold cyan]Starting LA Tech Diagnosis UI at http://{host}:{port}[/bold cyan]")
-    uvicorn.run("diagnosis.ui.app:app", host=host, port=port, reload=False)
+    settings = get_settings()
+    bind_host = host or settings.host
+    bind_port = port or settings.port
+    console.print(f"[bold red]Starting LA Tech Diagnosis UI at http://{bind_host}:{bind_port}[/bold red]")
+    uvicorn.run("diagnosis.ui.app:app", host=bind_host, port=bind_port, reload=False)
 
 
 if __name__ == "__main__":

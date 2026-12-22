@@ -1,6 +1,6 @@
 # LA Tech Subagent Playbook — Data Recovery Pre-Flight & Integrity
 
-- **Parent Protocol:** `/home/wolf/LA_Tech/AGENT.md`
+- **Parent Protocol:** `../../AGENT.md`
 - **Scope:** Read-only pre-flight checklist, clone/image verification, 1.5x destination capacity check, and SHA-256 verification.
 - **Compliance:** STRICT (Zero-Destruction Mandate).
 
