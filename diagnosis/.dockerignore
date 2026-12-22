@@ -1,0 +1,11 @@
+# Keep build context lean and secrets out of the image
+__pycache__/
+*.py[cod]
+.pytest_cache/
+logs/
+manuals_cache/
+la_tech.db*
+*.audit.jsonl
+*.report.json
+.pytest_cache/
+Dockerfile

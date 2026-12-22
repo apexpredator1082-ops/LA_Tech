@@ -74,3 +74,15 @@ All operations enforce [AGENT.md](AGENT.md): read-only default, zero destructive
   - Serves the bench UI on `:9110` — set `LA_TECH_AUTH_TOKEN` in `.env` (see LAN Security above).
 - **Parallel MacBook Apple Node (macOS) & Satellite Benches:**
   - Run `./scripts/setup_shop_node.sh` (plus `brew install libimobiledevice` on macOS) and set `OLLAMA_BASE_URL=http://<CENTRAL_7900XTX_IP>:11434` and `OLLAMA_MODEL=deepseek-r1:14b` in `.env` so every bench shares the 7900 XTX GPU over LAN.
+
+## Containerized Deployment (Docker Compose)
+```bash
+# .env needs: LA_TECH_PG_PASSWORD (strong!), optional OLLAMA_* and LA_TECH_AUTH_TOKEN
+docker compose up -d          # app (:9110) + postgres (:5199) + ollama (:11434 internal)
+docker compose ps             # all services healthy
+```
+- **app** — bench console (python 3.13-slim + apt diagnostic tools, USB passthrough commented in)
+- **pg** — PostgreSQL 17 work-order store on port 5199, data in the `pg_data` volume
+- **ollama** — Ollama server (GPU passthrough blocks commented for NVIDIA/AMD), models in the `ollama_models` volume; `ollama-init` seeds the model from `OLLAMA_MODEL` (skipped gracefully if using ollama.com cloud)
+
+Audit logs/reports live in the `app_logs` volume; all data survives `docker compose down`. The app talks to pg via `LA_TECH_PG_DSN` wired in compose (port 5199) — when the DSN is set, PostgreSQL is the only store (no fallback).

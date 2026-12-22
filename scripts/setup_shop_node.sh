@@ -27,7 +27,7 @@ if command -v conda >/dev/null 2>&1; then
     echo "[1/5] Using existing conda env '${CONDA_ENV_NAME}'..."
   else
     echo "[1/5] Creating conda env '${CONDA_ENV_NAME}' from diagnosis/environment.yml..."
-    conda env create -f "${REPO_ROOT}/diagnosis/environment.yml" -y || conda create -n "${CONDA_ENV_NAME}" python=3.12 -y
+    conda env create -f "${REPO_ROOT}/diagnosis/environment.yml" -y || conda create -n "${CONDA_ENV_NAME}" python=3.13 -y
   fi
   PYTHON_BIN="${CONDA_BASE}/envs/${CONDA_ENV_NAME}/bin/python"
   echo "[2/5] Installing Python dependencies into conda env '${CONDA_ENV_NAME}'..."

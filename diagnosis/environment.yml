@@ -4,7 +4,7 @@ name: la-tech
 channels:
   - defaults
 dependencies:
-  - python=3.12
+  - python=3.13
   - pip
   - pip:
       # Console & CLI
@@ -18,5 +18,7 @@ dependencies:
       - uvicorn>=0.30
       # HTTP (Ollama + Claude/Gemini/OpenAI REST engines)
       - httpx>=0.27
+      # PostgreSQL work-order store
+      - psycopg[binary]>=3.2
       # Tests
       - pytest>=8.0

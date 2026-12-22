@@ -1,0 +1,123 @@
+# LA Tech diagnosis stack — full containerized deployment.
+# Services: bench console (app) + PostgreSQL (pg) + Ollama (ollama, GPU-ready).
+# Ports are the shop convention: UI 9110, PostgreSQL 5199, Ollama 11434.
+#
+#   docker compose up -d            # start everything
+#   docker compose logs -f app      # follow console
+#   docker compose ps               # status
+#   docker compose down             # stop (named volumes keep all data)
+#
+# Config flows in through .env at the REPO ROOT (gitignored):
+#   LA_TECH_PG_PASSWORD, OLLAMA_*, LA_TECH_AI_ENGINES, LA_TECH_AUTH_TOKEN ...
+# The Ollama model field stays as-is from .env; app reaches Ollama at
+# http://ollama:11434 inside the compose network.
+
+services:
+  # ---- Work-order database (THE store; no fallback) ------------------------
+  pg:
+    image: postgres:17-alpine
+    container_name: la_tech_pg
+    environment:
+      POSTGRES_DB: la_tech
+      POSTGRES_USER: la_tech_app
+      POSTGRES_PASSWORD: ${LA_TECH_PG_PASSWORD:?set LA_TECH_PG_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pg17
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    ports:
+      - "5199:5199"                       # shop convention; reachable on LAN
+    command: ["postgres", "-p", "5199"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U la_tech_app -d la_tech -p 5199"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---- Local Ollama inference (ROCm/NVIDIA auto-take when GPU passthrough
+  # is enabled; CPU fallback otherwise). Cloud Ollama also works: leave the
+  # service running and set OLLAMA_BASE_URL=https://ollama.com in .env. ------
+  ollama:
+    image: ollama/ollama:latest
+    container_name: la_tech_ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    # Port mapping is opt-in via OLLAMA_HOST_PORT .env to avoid clashing with a
+    # host-native Ollama (default: no host publish; reach it as http://ollama:11434
+    # inside the compose network, or from other nodes via the container IP).
+    # ports:
+    #   - "${OLLAMA_HOST_PORT:-11434}:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    # --- GPU (uncomment your flavor) ---
+    # NVIDIA:
+    #   deploy:
+    #     resources:
+    #       reservations:
+    #         devices:
+    #           - driver: nvidia
+    #             count: all
+    #             capabilities: [gpu]
+    # AMD ROCm (7900 XTX):
+    #   devices: ["/dev/kfd", "/dev/dri"]
+    #   group_add: [video, render]
+    #   environment:
+    #     HSA_OVERRIDE_GFX_VERSION: "11.0.0"
+
+  # ---- Bench console (FastAPI UI + read-only triage engine) ---------------
+  app:
+    build: ./diagnosis
+    image: la-tech-diagnosis:latest
+    container_name: la_tech_app
+    depends_on:
+      pg:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      # Fixed service wiring inside the compose network (overrides .env):
+      LA_TECH_HOST: 0.0.0.0
+      LA_TECH_PORT: 9110
+      LA_TECH_LOGS_DIR: /data/logs
+      LA_TECH_PG_DSN: postgresql://la_tech_app:${LA_TECH_PG_PASSWORD}@pg:5199/la_tech
+      # Local in-stack Ollama unless .env overrides with the cloud URL:
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+    ports:
+      - "${LA_TECH_PORT:-9110}:9110"
+    volumes:
+      - app_logs:/data/logs               # audit JSONL + reports survive recreation
+    # USB device probing — enable for bench use:
+    # devices: ["/dev/bus/usb:/dev/bus/usb"]
+    # privileged: true                     # ONLY if raw block-device recovery needed
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9110/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ---- One-shot model puller: seeds Ollama with the .env model -------------
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: la_tech_ollama_init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      'ollama pull ${OLLAMA_MODEL:-deepseek-r1:8b} &&
+       echo "model ready: ${OLLAMA_MODEL:-deepseek-r1:8b}"'
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    restart: "no"
+
+volumes:
+  pg_data:
+  app_logs:
+  ollama_models:
