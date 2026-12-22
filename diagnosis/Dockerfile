@@ -11,6 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # lsblk/dmesg ship in util-linux + bsdutils' klog package; mount comes via util-linux.
 # Deliberately absent: dd, wipefs, mkfs*, fsck*, fdisk/parted, shred — AGENT.md
 # zero-destruction mandate; safety.py blocks them even if present.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         adb \
         util-linux \
@@ -30,9 +31,16 @@ COPY . /app/diagnosis
 
 # Mutable state (logs/, la_tech.db when SQLite mode) is a mounted volume so
 # containers stay ephemeral and bench history survives upgrades.
+RUN groupadd --system latech \
+    && useradd --system --gid latech --create-home latech \
+    && mkdir -p /data/logs \
+    && chown -R latech:latech /app /data/logs
+
 VOLUME ["/data/logs"]
 
 EXPOSE 9110
+
+USER latech
 
 # Read-only console; uvicorn is the single entrypoint (no shell wrapper needed).
 CMD ["python", "-m", "diagnosis.cli", "serve", "--host", "0.0.0.0", "--port", "9110"]

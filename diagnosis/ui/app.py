@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
-import secrets
 import shutil
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -262,7 +264,7 @@ def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) 
                             int(entry.get("elapsed_ms", 0)),
                         )
                     except Exception:
-                        pass
+                        logger.debug("Failed to persist AI brief for %s", report.work_order, exc_info=True)
             return result
         engine = requested[0].strip().lower()
         if engine == "ollama":
@@ -279,7 +281,7 @@ def api_ticket_ai_summary(ticket_id: str, engines: Optional[str] = Query(None)) 
                     int(out.get("elapsed_ms", 0)),
                 )
             except Exception:
-                pass
+                logger.debug("Failed to persist AI brief for %s", report.work_order, exc_info=True)
         return out
     except Exception as exc:
         raise HTTPException(

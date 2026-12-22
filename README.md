@@ -1,4 +1,6 @@
-# LA Tech // PS5Guys — Rapid Hardware & Software Diagnosis Console
+# LA Tech // PS5Guys — Automated Bench Diagnosis Console (PoC)
+
+> **Why this exists:** Diagnosis is the shop's #1 bottleneck. Shops don't get paid for diagnosis — every minute a skilled repair tech is pulled off a billable repair to triage a device, and every hour waiting on customer approval, cuts directly into margin. This console is the **Proof of Concept (PoC)** for automating intake-to-diagnosis and paving the way for a **dedicated shop AI diagnosis server** — turning device plug-in into an instant, repeatable read-only hardware/software triage, AI technician brief, and copy-ready customer approval scope without pulling repair techs off the bench.
 
 Standalone, strictly **read-only** bench intake & diagnostic console for **iOS (iPhone/iPad), macOS, Android, Samsung (Galaxy/Knox), PC, PS4, PS5, Nintendo Switch, Oculus/Meta Quest VR, Steam Deck, Xbox, and Data Recovery** — governed by [AGENT.md](AGENT.md) and scoped `AGENT.md` playbooks in every subdirectory.
 

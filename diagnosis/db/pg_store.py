@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import threading
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -210,24 +209,12 @@ class PostgresDB:
         limit: int = 30,
     ) -> list[dict[str, Any]]:
         """Query latest triage run per work order with optional text/status/platform filters."""
-        clauses: list[str] = []
-        params: list[Any] = []
         q = query.strip()
-        if q:
-            like = f"%{q}%"
-            clauses.append(
-                "(r.work_order LIKE %s OR r.symptom_note LIKE %s OR r.categories LIKE %s OR r.connection_type LIKE %s)"
-            )
-            params.extend([like, like, like, like])
-        if status and status.strip().lower() != "all":
-            clauses.append("r.overall_status = %s")
-            params.append(status.strip().lower())
-        if platform and platform.strip().lower() != "all":
-            clauses.append("r.categories LIKE %s")
-            params.append(f"%{platform.strip().lower()}%")
+        like_q = f"%{q}%" if q else None
+        status_val = status.strip().lower() if status and status.strip().lower() != "all" else None
+        platform_like = f"%{platform.strip().lower()}%" if platform and platform.strip().lower() != "all" else None
 
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"""
+        sql = """
             SELECT r.work_order, r.ticket_id, r.categories, r.diagnosis_scope, r.connection_type,
                    r.ai_choice, r.symptom_note, r.overall_status, r.estimated_time_to_fix,
                    r.duration_ms, r.started_at::text AS started_at, r.finished_at::text AS finished_at
@@ -237,11 +224,24 @@ class PostgresDB:
                 FROM triage_runs
                 GROUP BY work_order
             ) latest ON latest.max_id = r.id
-            {where_sql}
+            WHERE (%s::text IS NULL OR r.work_order LIKE %s OR r.symptom_note LIKE %s OR r.categories LIKE %s OR r.connection_type LIKE %s)
+              AND (%s::text IS NULL OR r.overall_status = %s)
+              AND (%s::text IS NULL OR r.categories LIKE %s)
             ORDER BY r.id DESC
             LIMIT %s
         """
-        params.append(limit)
+        params: list[Any] = [
+            like_q,
+            like_q,
+            like_q,
+            like_q,
+            like_q,
+            status_val,
+            status_val,
+            platform_like,
+            platform_like,
+            limit,
+        ]
         with self._lock, self._connect() as conn:
             cur = conn.execute(sql, params)
             cols = [d[0] for d in cur.description]

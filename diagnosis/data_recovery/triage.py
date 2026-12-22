@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import shutil
 import stat
-import subprocess
 from pathlib import Path
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
 from diagnosis.core.safety import (
+    CommandTimeoutError,
     MIN_RECOVERY_SPACE_FACTOR,
     check_destination_capacity,
     has_io_error_text,
@@ -74,7 +74,7 @@ def run_recovery_preflight(
                         recommendation="HALT per AGENT.md Section 4.1: inspect hardware/cables before proceeding.",
                     )
                 )
-        except (subprocess.TimeoutExpired, OSError):
+        except (CommandTimeoutError, OSError):
             pass
 
     # Inspect block devices if lsblk is available
@@ -102,7 +102,7 @@ def run_recovery_preflight(
                 return checks
             if blk_res.exit_code == 0 and blk_res.stdout.strip():
                 flat_devs = _flatten_blockdevices(json.loads(blk_res.stdout).get("blockdevices", []))
-        except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
+        except (CommandTimeoutError, json.JSONDecodeError, OSError):
             flat_devs = []
 
     if not source_path:

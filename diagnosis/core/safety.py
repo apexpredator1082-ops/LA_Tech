@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 from dataclasses import dataclass
 from pathlib import Path
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import AuditEntry
+
+CommandTimeoutError = subprocess.TimeoutExpired
 
 # Commands strictly prohibited under AGENT.md Core Directives & Prohibited Maneuvers.
 FORBIDDEN_BINARIES: frozenset[str] = frozenset(
@@ -190,7 +192,7 @@ def run_readonly(
         )
         raise
 
-    proc = subprocess.run(
+    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
         cmd,
         capture_output=True,
         text=True,

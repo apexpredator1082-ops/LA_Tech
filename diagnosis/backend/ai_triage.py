@@ -10,7 +10,7 @@ corrections, repairs, or any state-mutating command on shop media.
 from __future__ import annotations
 
 import json
-import subprocess
+import subprocess  # nosec B404
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -279,7 +279,7 @@ def synthesize_triage_with_cli(
     )
 
     t0 = time.perf_counter()
-    proc = subprocess.run(  # noqa: S603 — fixed argv, no shell, one-shot analysis prompt
+    proc = subprocess.run(  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
         [*spec["argv"], prompt],
         capture_output=True,
         text=True,
@@ -365,13 +365,13 @@ def _probe_cli_login(engine: str) -> bool | None:
     """Cheap OAuth login probe for bench agent CLIs (no tokens spent). None = unknown."""
     try:
         if engine == "claude":
-            proc = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            proc = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)  # nosec B603
             try:
                 return bool(json.loads(proc.stdout).get("loggedIn"))
             except (json.JSONDecodeError, ValueError):
                 return None
         if engine == "codex":
-            proc = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            proc = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)  # nosec B603
             out = (proc.stdout + proc.stderr).strip()
             if "not logged in" in out.lower():
                 return False

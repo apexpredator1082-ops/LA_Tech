@@ -6,7 +6,6 @@ import json
 import platform
 import shutil
 import socket
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,7 +13,7 @@ import psutil
 
 from diagnosis.core.audit import REPO_ROOT, AuditLogger
 from diagnosis.core.models import AuditEntry, DiagnosticCheck, Severity
-from diagnosis.core.safety import run_readonly
+from diagnosis.core.safety import CommandTimeoutError, run_readonly
 
 CATEGORY = "pc"
 AI_TOOLS = ("agy", "ollama", "hermes", "opencode")
@@ -181,7 +180,7 @@ def run_pc_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                             cols = line.split(None, 5)
                             if len(cols) == 6:
                                 partitions.append((cols[0], cols[5], "df", "ro-query"))
-                except (subprocess.TimeoutExpired, OSError):
+                except (CommandTimeoutError, OSError):
                     pass
             if not partitions:
                 partitions.append(("workspace", str(REPO_ROOT), "unknown", "ro-query"))
@@ -268,7 +267,7 @@ def run_pc_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                             details={"stderr": blk_res.stderr.strip(), "exit_code": blk_res.exit_code},
                         )
                     )
-        except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
+        except (CommandTimeoutError, json.JSONDecodeError, OSError) as exc:
             checks.append(
                 DiagnosticCheck(
                     name="pc_block_devices",
@@ -294,7 +293,7 @@ def run_pc_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
                         details={"usb_devices": usb_lines[:20]},
                     )
                 )
-        except (subprocess.TimeoutExpired, OSError):
+        except (CommandTimeoutError, OSError):
             pass
 
         ollama_listening = f_ollama.result()

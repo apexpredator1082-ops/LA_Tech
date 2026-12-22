@@ -6,14 +6,13 @@ import json
 import platform
 import re
 import shutil
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import psutil
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
-from diagnosis.core.safety import run_readonly
+from diagnosis.core.safety import CommandTimeoutError, run_readonly
 
 CATEGORY = "macos"
 _APPLE_USB_RE = re.compile(r"ID\s+05ac:([0-9a-fA-F]{4})\s*(.*)", re.IGNORECASE)
@@ -31,7 +30,7 @@ def _run_tool(cmd: list[str], audit: AuditLogger, timeout: int = 5) -> tuple[boo
         return (res.exit_code == 0, res.stdout, res.stderr, res.io_error_detected)
     except FileNotFoundError:
         return (False, "", f"Missing tool: {cmd[0]}", False)
-    except subprocess.TimeoutExpired:
+    except CommandTimeoutError:
         return (False, "", f"Timed out running {' '.join(cmd)}", False)
 
 

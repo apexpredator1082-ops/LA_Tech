@@ -5,12 +5,11 @@ from __future__ import annotations
 import glob
 import json
 import shutil
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
-from diagnosis.core.safety import run_readonly
+from diagnosis.core.safety import CommandTimeoutError, run_readonly
 
 CATEGORY = "ps4"
 
@@ -44,11 +43,11 @@ def run_ps4_triage(audit: AuditLogger) -> list[DiagnosticCheck]:
         f_blk = pool.submit(_scan_blk)
         try:
             usb_res = f_usb.result()
-        except (subprocess.TimeoutExpired, OSError):
+        except (CommandTimeoutError, OSError):
             usb_res = None
         try:
             blk_res = f_blk.result()
-        except (subprocess.TimeoutExpired, OSError):
+        except (CommandTimeoutError, OSError):
             blk_res = None
 
     if (usb_res and usb_res.io_error_detected) or (blk_res and blk_res.io_error_detected):

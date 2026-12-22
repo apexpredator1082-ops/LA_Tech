@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from diagnosis.core.audit import AuditLogger
 from diagnosis.core.models import DiagnosticCheck, Severity
-from diagnosis.core.safety import run_readonly
+from diagnosis.core.safety import CommandTimeoutError, run_readonly
 
 CATEGORY = "apple"
 
@@ -30,7 +29,7 @@ def _run_tool(cmd: list[str], audit: AuditLogger, target_path: str | None = None
         return (res.exit_code == 0, res.stdout, res.stderr, res.io_error_detected)
     except FileNotFoundError:
         return (False, "", f"Missing tool: {cmd[0]}", False)
-    except subprocess.TimeoutExpired:
+    except CommandTimeoutError:
         return (False, "", f"Timed out running {' '.join(cmd)}", False)
 
 
