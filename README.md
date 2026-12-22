@@ -7,7 +7,7 @@ Standalone, strictly **read-only** bench intake & diagnostic console for **iOS (
 ## Shop Node Quickstart (Debian Trixie / Cinnamon)
 
 ```bash
-git clone https://github.com/complexsimplcitymedia/LA_TECH.git
+git clone https://github.com/apexpredator1082-ops/LA_Tech.git
 cd LA_TECH
 ./install.sh
 ```
