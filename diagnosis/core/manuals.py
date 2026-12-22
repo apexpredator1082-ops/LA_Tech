@@ -289,70 +289,96 @@ def fetch_ifixit_guide(
     }
 
 
+_SYMPTOM_PART_HINTS: tuple[tuple[str, str], ...] = (
+    ("hdmi", "HDMI port replacement"),
+    ("screen", "screen replacement"),
+    ("display", "display screen replacement"),
+    ("battery", "battery replacement"),
+    ("charge", "charging port battery replacement"),
+    ("charging", "charging port replacement"),
+    ("fan", "fan cooling replacement"),
+    ("overheat", "thermal paste fan replacement"),
+    ("hot", "thermal paste fan replacement"),
+    ("drive", "SSD hard drive replacement"),
+    ("ssd", "SSD replacement"),
+    ("joycon", "Joy-Con joystick replacement"),
+    ("joystick", "joystick replacement"),
+)
+
+
+def _detect_report_models(report: TriageReport) -> dict[str, str]:
+    models: dict[str, str] = {}
+    extractors = {
+        "apple": ("product_type", True),
+        "android": ("model", False),
+        "macos": ("model_identifier", True),
+        "pc": ("node", False),
+    }
+    for chk in report.checks:
+        spec = extractors.get(chk.category)
+        if not spec:
+            continue
+        key, should_normalize = spec
+        val = (chk.details or {}).get(key)
+        if val:
+            models[chk.category] = normalize_device_query(str(val)) if should_normalize else str(val)
+    return models
+
+
+def _part_for_check(chk_name: str, category: str) -> str:
+    if "battery" in chk_name:
+        return "battery replacement"
+    if "thermal" in chk_name:
+        return "fan thermal paste replacement"
+    if "storage" in chk_name:
+        return "SSD storage replacement" if category in {"pc", "macos"} else "teardown"
+    return ""
+
+
+def _symptom_suggestion(report: TriageReport, detected_models: dict[str, str]) -> dict[str, str] | None:
+    symptom = (report.symptom_note or "").strip().lower()
+    if not symptom:
+        return None
+    matched_part = next((hint for kw, hint in _SYMPTOM_PART_HINTS if kw in symptom), "")
+    if not matched_part:
+        return None
+    primary_cat = report.categories[0] if report.categories else "device"
+    base_model = detected_models.get(primary_cat) or primary_cat.upper()
+    return {
+        "platform": primary_cat,
+        "query": f"{base_model} {matched_part}".strip(),
+        "reason": f"Reported issue: {report.symptom_note}",
+    }
+
+
 def extract_manual_suggestions(report: TriageReport) -> list[dict[str, str]]:
     """Auto-suggest hardware replacement manual queries from a completed TriageReport."""
     suggestions: list[dict[str, str]] = []
     seen: set[str] = set()
-    detected_models: dict[str, str] = {}
+    detected_models = _detect_report_models(report)
 
-    for chk in report.checks:
-        details = chk.details or {}
-        if chk.category == "apple" and details.get("product_type"):
-            detected_models["apple"] = normalize_device_query(str(details["product_type"]))
-        elif chk.category == "android" and details.get("model"):
-            detected_models["android"] = str(details["model"])
-        elif chk.category == "macos" and details.get("model_identifier"):
-            detected_models["macos"] = normalize_device_query(str(details["model_identifier"]))
-        elif chk.category == "pc" and details.get("node"):
-            detected_models["pc"] = str(details.get("node"))
+    def _add(item: dict[str, str], prepend: bool = False) -> None:
+        key = item["query"].lower()
+        if key in seen:
+            return
+        seen.add(key)
+        if prepend:
+            suggestions.insert(0, item)
+        else:
+            suggestions.append(item)
 
     for chk in report.checks:
         model = detected_models.get(chk.category)
         if not model:
             continue
-        part = ""
-        if "battery" in chk.name and chk.status in {Severity.WARN, Severity.CRITICAL}:
-            part = "battery replacement"
-        elif "thermal" in chk.name and chk.status in {Severity.WARN, Severity.CRITICAL}:
-            part = "fan thermal paste replacement"
-        elif "storage" in chk.name and chk.status in {Severity.WARN, Severity.CRITICAL}:
-            part = "SSD storage replacement" if chk.category in {"pc", "macos"} else "teardown"
-        query = f"{model} {part}".strip()
-        if query.lower() not in seen:
-            seen.add(query.lower())
-            suggestions.append({"platform": chk.category, "query": query, "reason": chk.summary})
+        part = _part_for_check(chk.name, chk.category) if chk.status in {Severity.WARN, Severity.CRITICAL} else ""
+        _add({"platform": chk.category, "query": f"{model} {part}".strip(), "reason": chk.summary})
 
-    # Auto-suggest manuals from reported symptom keywords (e.g. HDMI, battery, screen, fan, charging port)
-    symptom = (report.symptom_note or "").strip().lower()
-    if symptom:
-        part_hints = (
-            ("hdmi", "HDMI port replacement"),
-            ("screen", "screen replacement"),
-            ("display", "display screen replacement"),
-            ("battery", "battery replacement"),
-            ("charge", "charging port battery replacement"),
-            ("charging", "charging port replacement"),
-            ("fan", "fan cooling replacement"),
-            ("overheat", "thermal paste fan replacement"),
-            ("hot", "thermal paste fan replacement"),
-            ("drive", "SSD hard drive replacement"),
-            ("ssd", "SSD replacement"),
-            ("joycon", "Joy-Con joystick replacement"),
-            ("joystick", "joystick replacement"),
-        )
-        matched_part = next((hint for kw, hint in part_hints if kw in symptom), "")
-        primary_cat = report.categories[0] if report.categories else "device"
-        base_model = detected_models.get(primary_cat) or primary_cat.upper()
-        if matched_part:
-            q = f"{base_model} {matched_part}".strip()
-            if q.lower() not in seen:
-                seen.add(q.lower())
-                suggestions.insert(0, {"platform": primary_cat, "query": q, "reason": f"Reported issue: {report.symptom_note}"})
+    sym_item = _symptom_suggestion(report, detected_models)
+    if sym_item is not None:
+        _add(sym_item, prepend=True)
 
-    # Always include base model suggestion if detected and not yet added
     for cat, model in detected_models.items():
-        if model.lower() not in seen:
-            seen.add(model.lower())
-            suggestions.append({"platform": cat, "query": model, "reason": f"Detected {cat} device"})
+        _add({"platform": cat, "query": model, "reason": f"Detected {cat} device"})
 
     return suggestions[:6]
