@@ -136,7 +136,7 @@ async function lockWorkOrder() {
     ];
     document.getElementById('activeWoMeta').textContent = metaParts.join(' · ');
     document.getElementById('woBanner').classList.add('active');
-    document.getElementById('targetGrid').classList.remove('locked');
+    document.getElementById('targetGrid').classList.remove('needs-wo');
     document.getElementById('woStepHint').textContent = 'Work Order locked — enter failure note & select platform below';
     if (data.existing_report) {
       await loadTicket(data.ticket_id, false);
@@ -152,7 +152,7 @@ function resetWorkOrder() {
   document.getElementById('ticketInput').value = '';
   document.getElementById('symptomInput').value = '';
   document.getElementById('woBanner').classList.remove('active');
-  document.getElementById('targetGrid').classList.add('locked');
+  document.getElementById('targetGrid').classList.add('needs-wo');
   document.getElementById('woStepHint').textContent = 'Scan QR or type WO # and press Enter';
   document.getElementById('speedBadge').textContent = '';
   document.getElementById('resultsBody').innerHTML = 'Ready for next Work Order — scan QR or enter WO # above.';
@@ -171,7 +171,7 @@ async function loadTicket(ticketId, lockToo = true) {
     document.getElementById('activeWoText').textContent = activeSession.work_order;
     document.getElementById('activeWoMeta').textContent = 'Loaded from local intake history';
     document.getElementById('woBanner').classList.add('active');
-    document.getElementById('targetGrid').classList.remove('locked');
+    document.getElementById('targetGrid').classList.remove('needs-wo');
   }
   renderReport(report);
 }
@@ -261,7 +261,15 @@ function renderReport(report) {
 }
 
 async function runDiagnosis(targets, btn) {
-  if (!activeSession) {
+  const rawWo = document.getElementById('ticketInput').value.trim();
+  if (!activeSession || (rawWo && rawWo !== activeSession.work_order && rawWo !== activeSession.qr_payload)) {
+    if (!rawWo) {
+      document.getElementById('woStepHint').innerHTML = '<strong style="color:var(--brand-red);">Enter a Work Order # (or click Temp WO) first!</strong>';
+      document.getElementById('resultsBody').innerHTML = '<span style="color:var(--brand-red); font-weight:700;">Enter a Work Order # above (or click Temp WO), then click any platform card.</span>';
+      document.getElementById('ticketInput').focus();
+      document.getElementById('ticketInput').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
     await lockWorkOrder();
     if (!activeSession) return;
   }

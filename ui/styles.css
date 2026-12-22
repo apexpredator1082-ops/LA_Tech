@@ -102,7 +102,7 @@ input[type="text"]:focus, textarea:focus, select:focus {
 .target-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 11px; margin-top: 12px;
 }
-.target-grid.locked { opacity: 0.5; pointer-events: none; filter: grayscale(0.25); }
+.target-grid.needs-wo .target-btn { opacity: 0.92; }
 .target-btn {
   cursor: pointer; text-align: left; background: var(--panel-2); color: var(--text);
   border: 1px solid var(--border); border-top: 3px solid var(--brand-red);
