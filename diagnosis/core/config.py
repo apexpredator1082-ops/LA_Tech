@@ -87,7 +87,7 @@ def get_settings(env_path: Path = DEFAULT_ENV_PATH) -> Settings:
     api_key = os.environ.get("OLLAMA_API_KEY", "").strip()
     default_url = "https://ollama.com" if api_key else "http://127.0.0.1:11434"
     base_url = (os.environ.get("OLLAMA_BASE_URL", "").strip() or default_url).rstrip("/")
-    default_model = "gpt-oss:120b-cloud" if "ollama.com" in base_url else "llama3.2:3b"
+    default_model = "deepseek-v3.1:671b-cloud" if "ollama.com" in base_url else "deepseek-r1:8b"
     model = os.environ.get("OLLAMA_MODEL", "").strip() or default_model
 
     VALID_ENGINES = ("ollama", "claude", "agy", "codex")
