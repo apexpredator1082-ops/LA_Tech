@@ -233,7 +233,7 @@ if [[ -f "${REPO_ROOT}/.env" ]]; then
     GEN_PW="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
     sed -i "s|^LA_TECH_PG_PASSWORD=.*|LA_TECH_PG_PASSWORD=${GEN_PW}|" "${REPO_ROOT}/.env"
     if grep -qE '^LA_TECH_PG_DSN=$' "${REPO_ROOT}/.env"; then
-      sed -i "s|^LA_TECH_PG_DSN=$|LA_TECH_PG_DSN=postgresql://la_tech_app:${GEN_PW}@127.0.0.1:5199/la_tech|" "${REPO_ROOT}/.env"
+      sed -i "s|^LA_TECH_PG_DSN=$|LA_TECH_PG_DSN=postgresql://latech:${GEN_PW}@127.0.0.1:5199/la_tech|" "${REPO_ROOT}/.env"
     fi
     chmod 600 "${REPO_ROOT}/.env"
     echo "  Generated strong LA_TECH_PG_PASSWORD and wired LA_TECH_PG_DSN in .env (chmod 600)."
