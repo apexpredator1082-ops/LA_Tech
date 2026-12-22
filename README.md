@@ -2,15 +2,17 @@
 
 Standalone, strictly **read-only** bench intake & diagnostic console for **iOS, macOS, Android, PC, PS5, and Data Recovery** — governed by [AGENT.md](AGENT.md) and scoped `AGENT.md` playbooks in every subdirectory.
 
-## Shop Node Quickstart
+## Shop Node Quickstart (Debian Trixie / Cinnamon)
 
 ```bash
 git clone https://github.com/complexsimplcitymedia/LA_TECH.git
 cd LA_TECH
-./scripts/setup_shop_node.sh
+./install.sh
 ```
 
-Then edit `.env` (gitignored) to add your `OLLAMA_API_KEY` (or point `OLLAMA_BASE_URL` to a local Ollama instance), and launch the bench Web UI:
+`./install.sh` creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, runs `pytest`, and installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
+
+Then edit `.env` (gitignored) to add your `OLLAMA_API_KEY` (or point `OLLAMA_BASE_URL` to a local Ollama instance), and **double-click `LA Tech Bench Diagnosis`** on your desktop — or launch from terminal:
 
 ```bash
 ./diagnosis/la-diag serve --host 127.0.0.1 --port 8765

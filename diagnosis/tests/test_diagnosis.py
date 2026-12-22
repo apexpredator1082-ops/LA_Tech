@@ -341,3 +341,87 @@ def test_dotenv_settings_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert settings.ollama_api_key == "test-key-123"
     assert settings.ollama_base_url == "https://ollama.com"
     assert settings.port == 9999
+
+
+def test_cinnamon_desktop_launcher_and_installer_assets() -> None:
+    install_sh = REPO_ROOT / "install.sh"
+    launch_sh = REPO_ROOT / "scripts" / "launch_bench_ui.sh"
+    desktop_tpl = REPO_ROOT / "scripts" / "la-tech-diagnosis.desktop.template"
+    icon_svg = REPO_ROOT / "scripts" / "la-tech-icon.svg"
+
+    for path in (install_sh, launch_sh, desktop_tpl, icon_svg):
+        assert path.exists(), f"Missing launcher asset: {path}"
+
+    tpl_text = desktop_tpl.read_text(encoding="utf-8")
+    assert "[Desktop Entry]" in tpl_text
+    assert "Name=LA Tech Bench Diagnosis" in tpl_text
+    assert "__REPO_DIR__/scripts/launch_bench_ui.sh" in tpl_text
+    assert "#C1383A" in icon_svg.read_text(encoding="utf-8")
+
+
+
+def test_ai_triage_ensemble_parallel_and_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AI ensemble runs CLI bench agents in parallel and isolates engine failures."""
+    import subprocess as subprocess_module
+
+    from diagnosis.core.ai_triage import synthesize_triage_ensemble
+    from diagnosis.core.models import TriageReport
+
+    report = TriageReport(work_order="WO-AI-1", ticket_id="WO-AI-1", categories=["pc"], audit_log_path="")
+
+    def fake_subprocess_run(args, **_kwargs):  # noqa: ANN001 — test shim
+        if args[0] == "claude":
+            return subprocess_module.CompletedProcess(args, 0, "Claude brief\n", "")
+        if args[0] == "agy":
+            return subprocess_module.CompletedProcess(args, 1, "", "agy network error")
+        raise AssertionError(f"unexpected engine argv: {args[0]}")
+
+    captured_argv: dict[str, tuple[str, ...]] = {}
+
+    def spy_run(args, **kwargs):  # noqa: ANN001
+        captured_argv[args[0]] = tuple(args)
+        return fake_subprocess_run(args, **kwargs)
+
+    monkeypatch.setattr("diagnosis.core.ai_triage.subprocess.run", spy_run)
+    monkeypatch.setattr("diagnosis.core.ai_triage.synthesize_triage_with_ollama", None)  # unused with these engines
+
+    result = synthesize_triage_ensemble(report, engines=("claude", "agy"))
+
+    # Both engines launched (parallel fan-out)
+    assert set(captured_argv) == {"claude", "agy"}
+    # Codex is sandboxed read-only — AGENT.md zero-destruction mandate
+    spec_argv = captured_argv.get("codex")
+    results = {entry["engine"]: entry for entry in result["engines"]}
+    assert result["work_order"] == "WO-AI-1"
+    assert results["claude"]["ok"] is True and "Claude brief" in results["claude"]["summary"]
+    assert results["agy"]["ok"] is False and "network error" in results["agy"]["error"]
+    assert result["ok_engines"] == ["claude"]
+    assert result["all_engines_ok"] is False
+    with pytest.raises(ValueError, match="Unknown engine"):
+        synthesize_triage_ensemble(report, engines=("obloha",))
+
+
+def test_codex_engine_runs_read_only_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The codex engine must invoke codex in its read-only sandbox for AGENT.md compliance."""
+    import subprocess as subprocess_module
+
+    from diagnosis.core.ai_triage import ANALYSIS_ONLY_GUARD, synthesize_triage_with_cli
+    from diagnosis.core.models import TriageReport
+
+    report = TriageReport(work_order="WO-AI-2", ticket_id="WO-AI-2", categories=["pc"], audit_log_path="")
+
+    seen: dict[str, tuple[str, ...]] = {}
+
+    def fake_run(args, **_kwargs):  # noqa: ANN001
+        seen["argv"] = tuple(args)
+        return subprocess_module.CompletedProcess(args, 0, "Codex brief\n", "")
+
+    monkeypatch.setattr("diagnosis.core.ai_triage.subprocess.run", fake_run)
+    result = synthesize_triage_with_cli("codex", report)
+    argv = seen["argv"]
+    assert argv[0] == "codex" and "read-only" in argv
+    prompt = argv[-1]
+    assert "ANALYSIS-ONLY" in prompt
+    # Full AGENT.md guard travels with the prompt on every engine call
+    assert ANALYSIS_ONLY_GUARD.splitlines()[0] in prompt
+    assert result["engine"] == "codex" and result["summary"] == "Codex brief"

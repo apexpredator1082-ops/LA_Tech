@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=LA Tech Bench Diagnosis
+GenericName=Hardware & Software Triage Console
+Comment=Read-only iOS, macOS, Android, PC, PS5 & Data Recovery bench console
+Exec=__REPO_DIR__/scripts/launch_bench_ui.sh
+Path=__REPO_DIR__
+Icon=__ICON_PATH__
+Terminal=false
+Categories=System;Utility;
+Keywords=LA Tech;PS5Guys;Diagnosis;Repair;iOS;macOS;Android;PC;PS5;
+StartupNotify=true
