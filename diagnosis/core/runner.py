@@ -1,4 +1,4 @@
-"""Unified parallel triage orchestrator across iOS, macOS, Android, PC, and Data Recovery."""
+"""Unified parallel triage orchestrator across iOS, macOS, Android, Samsung, PC, PS5, Switch, Quest, Steam, Xbox, and Data Recovery."""
 
 from __future__ import annotations
 
@@ -16,16 +16,36 @@ from diagnosis.data_recovery.triage import run_recovery_preflight
 from diagnosis.macos.triage import run_macos_triage
 from diagnosis.pc.triage import run_pc_triage
 from diagnosis.ps5.triage import run_ps5_triage
+from diagnosis.quest.triage import run_quest_triage
+from diagnosis.samsung.triage import run_samsung_triage
+from diagnosis.steam.triage import run_steam_triage
+from diagnosis.switch.triage import run_switch_triage
+from diagnosis.xbox.triage import run_xbox_triage
 
-VALID_TARGETS: tuple[str, ...] = ("apple", "macos", "android", "pc", "ps5", "data_recovery")
+VALID_TARGETS: tuple[str, ...] = ("apple", "macos", "android", "samsung", "pc", "ps5", "switch", "quest", "steam", "xbox", "data_recovery")
 TARGET_ALIASES: dict[str, str] = {
     "ios": "apple",
     "iphone": "apple",
     "ipad": "apple",
     "mac": "macos",
     "osx": "macos",
+    "galaxy": "samsung",
+    "knox": "samsung",
     "console": "ps5",
     "playstation": "ps5",
+    "nintendo": "switch",
+    "joycon": "switch",
+    "quest": "quest",
+    "oculus": "quest",
+    "vr": "quest",
+    "valve": "steam",
+    "deck": "steam",
+    "steamdeck": "steam",
+    "steam-deck": "steam",
+    "xbox": "xbox",
+    "xbox360": "xbox",
+    "xboxone": "xbox",
+    "xbox-series": "xbox",
     "recovery": "data_recovery",
     "data-recovery": "data_recovery",
     "linux": "pc",
@@ -111,10 +131,20 @@ def run_triage(
             return run_macos_triage(audit)
         if target == "android":
             return run_android_triage(audit)
+        if target == "samsung":
+            return run_samsung_triage(audit)
         if target == "pc":
             return run_pc_triage(audit)
         if target == "ps5":
             return run_ps5_triage(audit)
+        if target == "switch":
+            return run_switch_triage(audit)
+        if target == "quest":
+            return run_quest_triage(audit)
+        if target == "steam":
+            return run_steam_triage(audit)
+        if target == "xbox":
+            return run_xbox_triage(audit)
         if target == "data_recovery":
             return run_recovery_preflight(
                 audit,

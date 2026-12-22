@@ -44,7 +44,7 @@ def triage(
         "all",
         "--target",
         "-t",
-        help="Target domain: all, ios/apple, macos, android, pc, ps5, data_recovery (comma-separated allowed).",
+        help="Target domain: all, ios/apple, macos, android, samsung, pc, ps5, switch, quest, steam, xbox, data_recovery (comma-separated allowed).",
     ),
     work_order: Optional[str] = typer.Option(None, "--work-order", "-w", help="Work order number (required before diagnosis)."),
     qr: Optional[str] = typer.Option(None, "--qr", "-q", help="Raw QR code scan payload containing work order."),
@@ -163,8 +163,13 @@ def tools() -> None:
         ("ios/apple", ("idevice_id", "ideviceinfo", "idevicecrashreport", "idevicediagnostics")),
         ("macos", ("lsusb", "lsblk", "sw_vers", "diskutil")),
         ("android", ("adb", "fastboot")),
+        ("samsung", ("adb",)),
         ("pc", ("lsblk", "lsusb", "lspci", "smartctl")),
         ("ps5", ("lsusb", "screen")),
+        ("switch", ()),  # stdlib sysfs USB scan — no external binary needed
+        ("quest", ("adb",)),
+        ("steam", ("steam",)),
+        ("xbox", ()),  # stdlib sysfs USB scan — no external binary needed
         ("data_recovery", ("sha256sum", "ddrescue")),
         ("ai_stack", ("agy", "ollama", "hermes", "opencode")),
     ]

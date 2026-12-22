@@ -353,7 +353,10 @@ def engine_readiness(
             if row["cli_binary"]:
                 paths.append("oauth bench-agent CLI")
             row["auth_paths"] = paths
-            row["ready"] = bool(row["api_key_present"] or row["cli_binary"])
+            # A binary alone isn't enough: if we probed and found it logged OUT,
+            # that auth path is dead until a human logs in (HITL).
+            login_dead = row["cli_logged_in"] is False and not row["api_key_present"]
+            row["ready"] = bool(row["api_key_present"] or (row["cli_binary"] and not login_dead))
         rows.append(row)
     return rows
 

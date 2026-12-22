@@ -518,3 +518,158 @@ def test_http_engine_call_requires_api_key(tmp_path: Path, monkeypatch: pytest.M
     report = TriageReport(work_order="WO-AI-4", ticket_id="WO-AI-4", categories=["pc"], audit_log_path="")
     with pytest.raises(RuntimeError, match="No API key configured"):
         _http_engine_call("claude", report, cfg)
+
+
+def test_samsung_switch_quest_triage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """New platform modules: Samsung (Knox), Switch (RCM), Quest — all read-only, mocked IO."""
+    import shutil as shutil_mod
+    import subprocess as subprocess_mod
+
+    from diagnosis.quest.triage import run_quest_triage
+    from diagnosis.samsung.triage import run_samsung_triage
+    from diagnosis.switch.triage import run_switch_triage
+
+    monkeypatch.setattr(shutil_mod, "which", lambda name: f"/usr/bin/{name}" if name in {"adb", "lsusb"} else None)
+
+    audit = AuditLogger("test-sqc", logs_dir=tmp_path)
+
+    # --- Switch: pure sysfs scan, monkeypatched glob ---
+    import diagnosis.switch.triage as switch_mod
+
+    monkeypatch.setattr(switch_mod, "glob", SimpleNamespace(glob=lambda pat: []))
+    switch_checks = run_switch_triage(audit)
+    by_name = {c.name: c for c in switch_checks}
+    assert by_name["switch_mode"].status == Severity.WARN  # nothing attached
+    assert by_name["switch_usb_bus"].status == Severity.OK
+
+    # --- Samsung: adb mocked, Knox blown ---
+    def fake_samsung_run(cmd: list[str], audit: AuditLogger, timeout: int = 5):
+        joined = " ".join(cmd)
+        if "devices -l" in joined:
+            out = "List of devices attached\nSAMSUNG1 device usb:1-1 product:r9q model:SM-S916B\n"
+        elif joined.endswith("getprop"):
+            out = (
+                "[ro.product.brand]: [samsung]\n"
+                "[ro.product.model]: [SM-S916B]\n"
+                "[ro.csc.country_code]: [US]\n"
+                "[ro.boot.warranty_bit]: [1]\n"
+                "[ro.boot.verifiedbootstate]: [orange]\n"
+            )
+        elif "dumpsys battery" in joined:
+            out = "level: 66\ntemperature: 390\nhealth: 2\n"
+        elif "df -h /data" in joined:
+            out = "Filesystem Size Used Avail Use% Mounted on\n/dev/block/dm-6 100G 40G 60G 40% /data\n"
+        else:
+            out = ""
+        return (True, out, "")
+
+    import diagnosis.samsung.triage as samsung_mod
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(samsung_mod, "_adb_tool", fake_samsung_run)
+        samsung_checks = run_samsung_triage(audit)
+    samsung_by = {c.name: c for c in samsung_checks}
+    knox = next(c for n, c in samsung_by.items() if n.startswith("samsung_knox_"))
+    assert knox.status == Severity.WARN and "BLOWN" in knox.summary
+
+    # --- Quest: adb mocked, valid headset ---
+    from diagnosis.quest.triage import run_quest_triage as run_quest  # alias for clarity
+
+    def fake_quest_run(cmd: list[str], audit: AuditLogger, timeout: int = 5):
+        joined = " ".join(cmd)
+        if "devices -l" in joined:
+            out = "List of devices attached\nQUEST123 device usb:2-1 product:holo model:Quest_3\n"
+        elif joined.endswith("getprop"):
+            out = (
+                "[ro.product.brand]: [Oculus]\n"
+                "[ro.product.model]: [Quest 3]\n"
+                "[ro.build.version.release]: [12L]\n"
+            )
+        elif "dumpsys battery" in joined:
+            out = "level: 74\ntemperature: 360\nhealth: 2\n"
+        elif "df -h /data" in joined:
+            out = "Filesystem Size Used Avail Use% Mounted on\n/dev/block/dm-9 100G 55G 45G 55% /data\n"
+        else:
+            out = ""
+        return (True, out, "")
+
+    import diagnosis.quest.triage as quest_mod
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(quest_mod, "_adb_tool", fake_quest_run)
+        quest_checks = run_quest_triage(audit)
+    quest_by = {c.name: c for c in quest_checks}
+    assert any(name.startswith("quest_identity_") for name in quest_by)
+    quest_identity = next(c for n, c in quest_by.items() if n.startswith("quest_identity_"))
+    assert quest_identity.status == Severity.OK
+    assert "Quest 3" in quest_identity.summary
+
+
+def test_steam_and_xbox_triage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Steam library/logs triage and Xbox USB triage — read-only, mocked IO."""
+    from diagnosis.steam.triage import run_steam_triage
+    from diagnosis.xbox.triage import run_xbox_triage
+
+    audit = AuditLogger("test-stx", logs_dir=tmp_path)
+
+    # --- Steam: synthetic Steam install in tmp_path ---
+    import psutil as psutil_mod
+
+    fake_steam = tmp_path / "Steam"
+    (fake_steam / "steamapps").mkdir(parents=True)
+    (fake_steam / "logs").mkdir()
+    (fake_steam / "package").mkdir()
+    (fake_steam / "steamapps" / "libraryfolders.vdf").write_text(
+        '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' % str(fake_steam).replace("\\", "\\\\"),
+        encoding="utf-8",
+    )
+    (fake_steam / "package" / "steam_client_ubuntu12.manifest.lzma").write_bytes(b"x" * 128)
+    (fake_steam / "steamapps" / "appmanifest_570.acf").write_text('"AppState"\n{\n\t"appid"\t\t"570"\n\t"name"\t\t"Steam Test"\n\t"StateFlags"\t\t"4"\n\t"installdir"\t\t"steam_test"\n\t"LastUpdated"\t\t"1777000000"\n\t"SizeOnDisk"\t\t"1024000000"\n\t"buildid"\t\t"12345"\n\t"BytesToDownload"\t\t"0"\n\t"BytesDownloaded"\t\t"0"\n}\n\n', encoding="utf-8")
+    (fake_steam / "logs" / "bootstrap_log.txt").write_text("2026-01-01 00:00:00 Update failed: timeout\n", encoding="utf-8")
+
+    class FakeProc:
+        def __init__(self) -> None:
+            self.info = {"name": "steam"}
+
+        def __iter__(self) -> object:  # psutil treats result via .info attr only
+            raise AssertionError("must not iterate")
+
+        def __call__(self) -> None:  # pragma: no cover
+            pass
+
+    import types
+
+    fake_psutil = types.SimpleNamespace(
+        process_iter=lambda attrs: [FakeProc()],
+        disk_usage=lambda p: types.SimpleNamespace(free=20 * 1024**3, total=100 * 1024**3),
+    )
+    monkeypatch.setattr(psutil_mod, "process_iter", fake_psutil.process_iter, raising=False)
+    import diagnosis.steam.triage as steam_mod
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(psutil_mod, "disk_usage", lambda p: fake_psutil.disk_usage(p))
+        checks = run_steam_triage(audit, steam_root=fake_steam)
+    by_name = {c.name: c for c in checks}
+    assert by_name["steam_client"].status == Severity.OK and "Steam client found" in by_name["steam_client"].summary
+    assert by_name["steam_client_process"].status == Severity.OK
+    assert by_name["steam_libraries"].status == Severity.OK  # 20% free
+    assert by_name["steam_game_manifests"].status == Severity.OK
+    assert by_name["steam_logs"].status == Severity.WARN
+    assert any("Update failed" in hit for hit in by_name["steam_logs"].details["samples"])
+
+    # --- Xbox: no Microsoft devices present — graceful WARN ---
+    import diagnosis.xbox.triage as xbox_mod
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(xbox_mod, "_sysfs_usb_devices", lambda: [{"vid": "1d6b", "pid": "0003", "sig": "1d6b:0003", "product": "USB Hub", "path": "usb1"}])
+        xbox_checks = run_xbox_triage(audit)
+    xbox_by = {c.name: c for c in xbox_checks}
+    assert xbox_by["xbox_controllers"].status == Severity.WARN
+    assert xbox_by["xbox_bus_scan"].status == Severity.OK
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(xbox_mod, "_sysfs_usb_devices", lambda: [
+            {"vid": "045e", "pid": "0b12", "sig": "045e:0b12", "product": "Xbox Series X Controller", "path": "usb2"},
+        ])
+        xbox2 = {c.name: c for c in run_xbox_triage(audit)}
+    assert xbox2["xbox_controllers"].status == Severity.OK and "1" in xbox2["xbox_controllers"].summary
