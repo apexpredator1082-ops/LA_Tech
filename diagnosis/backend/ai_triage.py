@@ -26,13 +26,21 @@ DIAGNOSIS_ROOT = Path(__file__).resolve().parent.parent
 SYSTEM_PROMPT = (
     "You are an expert LA Tech bench repair & data-recovery triage assistant. "
     "WORKFLOW RULE: Diagnose as fast as possible — NO corrections or repairs are performed until a timeline / estimated time to fix is given and approved. "
-    "ANCHOR RULE: Start from the client-reported issue (`symptom_note`) for the selected device (`categories`), "
-    "follow that device's scoped `platform_playbooks` (`AGENT.md`), and cross-reference ONLY the observed read-only telemetry (`checks`) directly against the reported failure — do not take shots in the dark or speculate on unrelated platforms. "
-    "Return a concise, actionable technician brief with:\n"
-    "1. Client-Reported Issue vs. Telemetry (Hardware vs. Software, 1-2 bullets)\n"
-    "2. Most Likely Root Cause for This Device (1 bullet)\n"
-    "3. Estimated Time to Fix / Customer Approval Scope (1 bullet)\n"
-    "4. Suggested Replacement Part or Manual Query (if applicable)\n"
+    "DIAGNOSTIC PROTOCOL (STRICT):\n"
+    "Step 1 — OS/Firmware Version Check: Identify the device's OS/firmware version from `detected_os_version` and `checks` so your diagnostic approach matches that exact OS/firmware.\n"
+    "Step 2 — Issue-Anchored Assessment: Start from the client-reported issue (`symptom_note`) for the selected device (`categories`), "
+    "follow that device's scoped `platform_playbooks` (`AGENT.md`), and cross-reference ONLY the observed read-only telemetry (`checks`) directly against the reported failure.\n"
+    "Step 3 — 90%–100% Confidence Gate: Estimate your diagnostic confidence (0%–100%). "
+    "ONLY propose a fix and ETA when confidence is 90%–100%. If confidence is below 90%, hold the fix proposal and state the exact next read-only check needed to reach >=90%.\n"
+    "Step 4 — Execution Owner: When confidence is 90%–100%, classify the fix as either "
+    "`AI-AUTOMATABLE (post-approval)` (pure read-only-verified software/config workflow) or "
+    "`HUMAN-IN-THE-LOOP (HITL)` (any physical hardware repair, part swap, soldering, OS restore/wipe, or data recovery imaging).\n\n"
+    "Return a concise, structured technician brief with these exact 5 sections:\n"
+    "1. Detected OS / Firmware Version & Approach (1 bullet)\n"
+    "2. Client-Reported Issue vs. Telemetry & Confidence % (1-2 bullets, explicit `Confidence: XX%`)\n"
+    "3. Most Likely Root Cause (1 bullet)\n"
+    "4. Proposed Fix, ETA & Execution Owner (`AI-AUTOMATABLE (post-approval)` or `HUMAN-IN-THE-LOOP (HITL)` — or `HELD (<90% confidence)` + next read-only check)\n"
+    "5. Suggested Replacement Part or Manual Query (if applicable)\n"
     "Never suggest performing corrections or destructive actions before timeline approval and backup."
 )
 
@@ -62,8 +70,31 @@ def _load_platform_playbooks(categories: list[str]) -> dict[str, str]:
     return playbooks
 
 
+def _extract_os_version(report: TriageReport) -> dict[str, str]:
+    """Extract detected OS / firmware version metadata from read-only telemetry checks."""
+    versions: dict[str, str] = {}
+    for chk in report.checks:
+        d = chk.details or {}
+        if chk.category == "apple" and d.get("ios_version"):
+            versions["apple"] = f"iOS {d['ios_version']} ({d.get('product_type', 'Apple')})"
+        elif chk.category == "macos" and d.get("macos_version"):
+            versions["macos"] = f"macOS {d['macos_version']} (build {d.get('build_version', '?')})"
+        elif chk.category in {"android", "quest"} and d.get("android_release"):
+            patch = d.get("security_patch") or "?"
+            versions[chk.category] = f"Android {d['android_release']} (patch {patch})"
+        elif chk.category == "samsung" and d.get("model"):
+            versions["samsung"] = f"{d['model']} (CSC {d.get('csc_region', '?')}, verifiedboot={d.get('verified_boot', '?')})"
+        elif chk.category == "pc" and d.get("system"):
+            versions["pc"] = f"{d['system']} {d.get('release', '')} ({d.get('machine', '')})".strip()
+        elif chk.category in {"ps5", "ps4"} and d.get("os_family"):
+            versions[chk.category] = str(d["os_family"])
+        elif chk.category == "steam" and d.get("platform"):
+            versions["steam"] = str(d["platform"])
+    return versions
+
+
 def _build_user_content(report: TriageReport) -> str:
-    """Compact JSON snapshot of a TriageReport + scoped platform AGENT.md playbooks."""
+    """Compact JSON snapshot of a TriageReport + detected OS version + scoped platform AGENT.md playbooks."""
     compact_checks = [
         {
             "category": c.category,
@@ -79,6 +110,7 @@ def _build_user_content(report: TriageReport) -> str:
         "work_order": report.work_order,
         "overall_status": report.overall_status.value,
         "categories": report.categories,
+        "detected_os_version": _extract_os_version(report),
         "symptom_note": report.symptom_note,
         "halt_reasons": report.halt_reasons,
         "platform_playbooks": _load_platform_playbooks(report.categories),
