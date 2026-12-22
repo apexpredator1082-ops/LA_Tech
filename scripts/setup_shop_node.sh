@@ -20,34 +20,48 @@ done
 echo "=== LA Tech Shop Node Setup ==="
 echo "Repo root: ${REPO_ROOT}"
 
+install_py_reqs() {
+  local py_bin="$1"
+  if command -v uv >/dev/null 2>&1; then
+    echo "[2/5] Installing Python dependencies via uv (fast)..."
+    uv pip install --python "${py_bin}" -r "${REPO_ROOT}/diagnosis/requirements.txt" -q
+  else
+    echo "[2/5] Installing Python dependencies via pip..."
+    "${py_bin}" -m pip install -r "${REPO_ROOT}/diagnosis/requirements.txt" -q
+  fi
+}
+
 PYTHON_BIN=""
 if command -v conda >/dev/null 2>&1; then
   CONDA_BASE="$(conda info --base)"
   if [[ -x "${CONDA_BASE}/envs/${CONDA_ENV_NAME}/bin/python" ]]; then
-    echo "[1/5] Using existing conda env '${CONDA_ENV_NAME}'..."
+    echo "[1/5] Using existing conda-forge env '${CONDA_ENV_NAME}'..."
   else
-    echo "[1/5] Creating conda env '${CONDA_ENV_NAME}' from diagnosis/environment.yml..."
-    conda env create -f "${REPO_ROOT}/diagnosis/environment.yml" -y || conda create -n "${CONDA_ENV_NAME}" python=3.13 -y
+    echo "[1/5] Creating conda-forge env '${CONDA_ENV_NAME}' from diagnosis/environment.yml..."
+    conda env create -f "${REPO_ROOT}/diagnosis/environment.yml" -y \
+      || conda create -n "${CONDA_ENV_NAME}" -c conda-forge --override-channels python=3.13 pip -y
   fi
   PYTHON_BIN="${CONDA_BASE}/envs/${CONDA_ENV_NAME}/bin/python"
-  echo "[2/5] Installing Python dependencies into conda env '${CONDA_ENV_NAME}'..."
-  "${PYTHON_BIN}" -m pip install -r "${REPO_ROOT}/diagnosis/requirements.txt" -q
+  install_py_reqs "${PYTHON_BIN}"
 else
   SYS_PY="$(command -v python3 || true)"
   if [[ -z "${SYS_PY}" ]]; then
-    echo "ERROR: Neither conda nor python3 found. Install Miniconda or Python 3.10+ first." >&2
+    echo "ERROR: Neither conda nor python3 found. Install Miniforge (conda-forge) or uv/Python 3.10+ first." >&2
     exit 1
   fi
   if [[ ! -d "${VENV_DIR}" ]]; then
-    echo "[1/5] Conda not found — creating fallback virtual environment at ${VENV_DIR}..."
-    "${SYS_PY}" -m venv "${VENV_DIR}"
+    if command -v uv >/dev/null 2>&1; then
+      echo "[1/5] Creating fast virtual environment via uv at ${VENV_DIR}..."
+      uv venv "${VENV_DIR}"
+    else
+      echo "[1/5] Conda not found — creating fallback virtual environment at ${VENV_DIR}..."
+      "${SYS_PY}" -m venv "${VENV_DIR}"
+    fi
   else
     echo "[1/5] Using existing virtual environment at ${VENV_DIR}."
   fi
   PYTHON_BIN="${VENV_DIR}/bin/python"
-  echo "[2/5] Installing Python dependencies from diagnosis/requirements.txt..."
-  "${PYTHON_BIN}" -m pip install --upgrade pip -q
-  "${PYTHON_BIN}" -m pip install -r "${REPO_ROOT}/diagnosis/requirements.txt" -q
+  install_py_reqs "${PYTHON_BIN}"
 fi
 
 echo "[3/5] Checking .env configuration..."

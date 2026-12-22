@@ -942,3 +942,68 @@ def test_ui_login_gate_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     # Sign out clears cookie -> locked again
     assert client.post("/api/auth/logout").status_code == 200
     assert client.get("/api/tickets").status_code == 401
+
+
+def test_all_12_ui_clicks_have_specialist_agent_and_pii_safe_web_research(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every UI click maps to a dedicated specialist agent, strips PII from search queries, and runs mandatory web research."""
+    from diagnosis.backend.device_agents import DEVICE_AGENTS, resolve_device_agent, run_specialist_web_research
+    from diagnosis.core.models import DiagnosticCheck, TriageReport
+    from diagnosis.core.runner import VALID_TARGETS
+    from diagnosis.core.web_research import build_diagnostic_search_query
+
+    # Every one of the 12 UI targets must have a dedicated specialist agent
+    assert set(VALID_TARGETS).issubset(set(DEVICE_AGENTS))
+    assert "Windows NT" in DEVICE_AGENTS["xbox"].underlying_os
+    assert "Horizon OS" in DEVICE_AGENTS["switch"].underlying_os
+    assert "Orbis OS" in DEVICE_AGENTS["ps5"].underlying_os
+    assert "XNU" in DEVICE_AGENTS["apple"].underlying_os
+
+    # PII scrubbing: work-order numbers, emails, phone numbers, hex UDIDs must never leak into web search
+    query = build_diagnostic_search_query(
+        platform_label="Apple iPhone / iPad",
+        os_version="iOS 18.3",
+        model="iPhone16,2",
+        symptom_note="WO-9941 client@example.com 555-123-4567 00008130001234567890abcdef won't charge after drop",
+    )
+    assert "WO-9941" not in query
+    assert "client@example.com" not in query
+    assert "555-123-4567" not in query
+    assert "00008130001234567890abcdef" not in query
+    assert "iOS 18.3" in query and "won't charge" in query
+
+    # Specialist web research uses detected OS version + symptom and injects results
+    captured: dict[str, str] = {}
+
+    def fake_search(q: str, max_results: int = 5, timeout: float = 6.0) -> dict[str, object]:
+        captured["query"] = q
+        return {
+            "query": q,
+            "fetched_at_utc": "2026-12-22T00:00:00+00:00",
+            "source": "duckduckgo",
+            "results": [{"title": "iOS 18.3 charging fix", "url": "https://support.apple.com/test", "snippet": "Check USB-C"}],
+            "error": None,
+        }
+
+    monkeypatch.setattr("diagnosis.backend.device_agents.search_live_diagnostic_kb", fake_search)
+    report = TriageReport(
+        work_order="WO-IOS-18",
+        ticket_id="WO-IOS-18",
+        categories=["apple"],
+        symptom_note="Will not charge / battery drains fast",
+        audit_log_path="",
+        checks=[
+            DiagnosticCheck(
+                name="apple_identity_12345678",
+                category="apple",
+                check_type="software",
+                status=Severity.OK,
+                summary="iPhone 15 Pro | iPhone16,2 | iOS 18.3",
+                details={"product_type": "iPhone16,2", "ios_version": "18.3"},
+            )
+        ],
+    )
+    spec, versions, research = run_specialist_web_research(report)
+    assert spec == resolve_device_agent(["apple"])
+    assert versions["apple"] == "iOS 18.3"
+    assert "iPhone16,2" in captured["query"] and "iOS 18.3" in captured["query"]
+    assert research["source"] == "duckduckgo" and len(research["results"]) == 1

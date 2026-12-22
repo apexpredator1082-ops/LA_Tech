@@ -18,6 +18,14 @@ from typing import Any
 
 import httpx
 
+from diagnosis.backend.device_agents import (
+    DeviceAgentSpec,
+    build_specialist_system_prompt,
+    extract_device_context,
+    load_playbook_text,
+    resolve_device_agent,
+    run_specialist_web_research,
+)
 from diagnosis.core.config import Settings, get_settings
 from diagnosis.core.models import TriageReport
 
@@ -70,31 +78,13 @@ def _load_platform_playbooks(categories: list[str]) -> dict[str, str]:
     return playbooks
 
 
-def _extract_os_version(report: TriageReport) -> dict[str, str]:
-    """Extract detected OS / firmware version metadata from read-only telemetry checks."""
-    versions: dict[str, str] = {}
-    for chk in report.checks:
-        d = chk.details or {}
-        if chk.category == "apple" and d.get("ios_version"):
-            versions["apple"] = f"iOS {d['ios_version']} ({d.get('product_type', 'Apple')})"
-        elif chk.category == "macos" and d.get("macos_version"):
-            versions["macos"] = f"macOS {d['macos_version']} (build {d.get('build_version', '?')})"
-        elif chk.category in {"android", "quest"} and d.get("android_release"):
-            patch = d.get("security_patch") or "?"
-            versions[chk.category] = f"Android {d['android_release']} (patch {patch})"
-        elif chk.category == "samsung" and d.get("model"):
-            versions["samsung"] = f"{d['model']} (CSC {d.get('csc_region', '?')}, verifiedboot={d.get('verified_boot', '?')})"
-        elif chk.category == "pc" and d.get("system"):
-            versions["pc"] = f"{d['system']} {d.get('release', '')} ({d.get('machine', '')})".strip()
-        elif chk.category in {"ps5", "ps4"} and d.get("os_family"):
-            versions[chk.category] = str(d["os_family"])
-        elif chk.category == "steam" and d.get("platform"):
-            versions["steam"] = str(d["platform"])
-    return versions
-
-
-def _build_user_content(report: TriageReport) -> str:
-    """Compact JSON snapshot of a TriageReport + detected OS version + scoped platform AGENT.md playbooks."""
+def _build_user_content(
+    report: TriageReport,
+    web_research: dict[str, Any] | None = None,
+) -> str:
+    """Compact JSON snapshot of a TriageReport + specialist agent metadata + live web research + scoped AGENT.md."""
+    spec = resolve_device_agent(report.categories)
+    detected_versions, detected_model = extract_device_context(report)
     compact_checks = [
         {
             "category": c.category,
@@ -108,24 +98,46 @@ def _build_user_content(report: TriageReport) -> str:
     ]
     payload: dict[str, Any] = {
         "work_order": report.work_order,
+        "specialist_agent": spec.agent_name,
+        "device_label": spec.device_label,
+        "underlying_os": spec.underlying_os,
         "overall_status": report.overall_status.value,
         "categories": report.categories,
-        "detected_os_version": _extract_os_version(report),
+        "detected_model": detected_model or None,
+        "detected_os_version": detected_versions,
         "symptom_note": report.symptom_note,
         "halt_reasons": report.halt_reasons,
+        "web_research": web_research or {"source": "not_run", "results": []},
+        "device_playbook": load_playbook_text(spec),
         "platform_playbooks": _load_platform_playbooks(report.categories),
         "checks": compact_checks,
     }
     return json.dumps(payload, indent=2)
 
 
+def _prepare_specialist_context(
+    report: TriageReport,
+    web_research: dict[str, Any] | None = None,
+) -> tuple[DeviceAgentSpec, dict[str, str], dict[str, Any], str, str]:
+    if web_research is None:
+        spec, versions, research = run_specialist_web_research(report)
+    else:
+        spec = resolve_device_agent(report.categories)
+        versions, _ = extract_device_context(report)
+        research = web_research
+    sys_prompt = build_specialist_system_prompt(spec)
+    user_content = _build_user_content(report, web_research=research)
+    return spec, versions, research, sys_prompt, user_content
+
+
 def synthesize_triage_with_ollama(
     report: TriageReport,
     settings: Settings | None = None,
+    web_research: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Send a compact TriageReport summary to Ollama and return the synthesized technician brief."""
+    """Send a compact TriageReport + live web research to Ollama via the device's specialist agent."""
     cfg = settings or get_settings()
-    user_content = _build_user_content(report)
+    spec, versions, research, sys_prompt, user_content = _prepare_specialist_context(report, web_research)
 
     headers = {"Content-Type": "application/json"}
     if cfg.ollama_api_key:
@@ -136,7 +148,7 @@ def synthesize_triage_with_ollama(
         "model": cfg.ollama_model,
         "stream": False,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": f"Diagnose this intake report:\n{user_content}"},
         ],
     }
@@ -150,6 +162,10 @@ def synthesize_triage_with_ollama(
     summary_text = (message.get("content") or data.get("response") or "").strip()
     return {
         "work_order": report.work_order,
+        "specialist_agent": spec.agent_name,
+        "underlying_os": spec.underlying_os,
+        "detected_os_version": versions,
+        "web_research": research,
         "engine": "ollama",
         "model": cfg.ollama_model,
         "provider_url": cfg.ollama_base_url,
@@ -234,6 +250,7 @@ def _http_engine_call(
     engine: str,
     report: TriageReport,
     cfg: Settings,
+    web_research: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Call a diagnosis AI engine over pure-HTTP (httpx only — no external binary needed).
 
@@ -246,10 +263,10 @@ def _http_engine_call(
     if not api_key:
         raise RuntimeError(f"No API key configured for {engine} (all-Python HTTP mode)")
 
-    user_content = _build_user_content(report)
+    dev_spec, versions, research, sys_prompt, user_content = _prepare_specialist_context(report, web_research)
     prompt = (
-        f"Diagnose this intake report (JSON). Respond with the 4-section "
-        f"technician brief only:\n{user_content}"
+        f"Diagnose this intake report (JSON). Respond with the 5-section "
+        f"specialist technician brief only:\n{user_content}"
     )
     model = getattr(cfg, spec["model_field"])
     timeout = cfg.ai_engine_timeout_seconds
@@ -264,15 +281,14 @@ def _http_engine_call(
         body = {
             "model": model,
             "max_tokens": 2048,
-            "system": f"{SYSTEM_PROMPT}\n\n{ANALYSIS_ONLY_GUARD}",
+            "system": f"{sys_prompt}\n\n{ANALYSIS_ONLY_GUARD}",
             "messages": [{"role": "user", "content": prompt}],
         }
     elif engine == "agy":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
-        # AGENT.md guard rides in the user turn (no per-request system field needed).
         body = {
-            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "system_instruction": {"parts": [{"text": sys_prompt}]},
             "contents": [{"parts": [{"text": f"{ANALYSIS_ONLY_GUARD}\n\n{prompt}"}]}],
         }
     else:  # codex / OpenAI-compatible
@@ -281,7 +297,7 @@ def _http_engine_call(
         body = {
             "model": model,
             "messages": [
-                {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{ANALYSIS_ONLY_GUARD}"},
+                {"role": "system", "content": f"{sys_prompt}\n\n{ANALYSIS_ONLY_GUARD}"},
                 {"role": "user", "content": prompt},
             ],
         }
@@ -305,6 +321,10 @@ def _http_engine_call(
         raise RuntimeError("Empty response body from engine API.")
     return {
         "work_order": report.work_order,
+        "specialist_agent": dev_spec.agent_name,
+        "underlying_os": dev_spec.underlying_os,
+        "detected_os_version": versions,
+        "web_research": research,
         "engine": engine,
         "model": model,
         "provider": f"{spec['provider']} (httpx)",
@@ -318,6 +338,7 @@ def synthesize_triage_with_cli(
     engine: str,
     report: TriageReport,
     settings: Settings | None = None,
+    web_research: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one one-shot bench agent (`claude`, `agy`, `codex`) in analysis-only print mode."""
     cfg = settings or get_settings()
@@ -325,10 +346,11 @@ def synthesize_triage_with_cli(
     if spec is None:
         raise ValueError(f"Unknown CLI engine '{engine}'. Available: {', '.join(CLI_ENGINES)}")
 
+    dev_spec, versions, research, sys_prompt, user_content = _prepare_specialist_context(report, web_research)
     prompt = (
-        f"{SYSTEM_PROMPT}\n\n{ANALYSIS_ONLY_GUARD}\n\n"
-        f"Diagnose this intake report (JSON). Respond with the 4-section technician brief only:\n"
-        f"{_build_user_content(report)}"
+        f"{sys_prompt}\n\n{ANALYSIS_ONLY_GUARD}\n\n"
+        f"Diagnose this intake report (JSON). Respond with the 5-section specialist technician brief only:\n"
+        f"{user_content}"
     )
 
     t0 = time.perf_counter()
@@ -354,6 +376,10 @@ def synthesize_triage_with_cli(
         raise RuntimeError(f"{spec['label']} returned no output (stderr: {proc.stderr.strip()[:200]}).")
     return {
         "work_order": report.work_order,
+        "specialist_agent": dev_spec.agent_name,
+        "underlying_os": dev_spec.underlying_os,
+        "detected_os_version": versions,
+        "web_research": research,
         "engine": engine,
         "model": spec["label"],
         "provider": spec["provider"],
@@ -459,11 +485,14 @@ def synthesize_triage_ensemble(
     if not selected:
         raise ValueError("No AI engines selected.")
 
+    # Mandatory live web research ONCE per ensemble run for the selected device + OS + symptom
+    dev_spec, detected_versions, shared_research = run_specialist_web_research(report)
+
     def _run_one(engine: str) -> dict[str, Any]:
         started = time.perf_counter()
         try:
             if engine == "ollama":
-                result = synthesize_triage_with_ollama(report, cfg)
+                result = synthesize_triage_with_ollama(report, cfg, web_research=shared_research)
                 result["ok"] = True
                 result["elapsed_ms"] = max(1, int((time.perf_counter() - started) * 1000))
                 result.setdefault("transport", "http")
@@ -471,13 +500,13 @@ def synthesize_triage_ensemble(
                 return result
             # Pure-Python path first: httpx REST keeps the bench conda-only.
             try:
-                result = _http_engine_call(engine, report, cfg)
+                result = _http_engine_call(engine, report, cfg, web_research=shared_research)
                 result["ok"] = True
                 result["elapsed_ms"] = max(1, int((time.perf_counter() - started) * 1000))
                 return result
             except Exception as http_exc:
                 # No/failed API key → OAuth-logged-in bench agent CLI fallback.
-                result = synthesize_triage_with_cli(engine, report, cfg)
+                result = synthesize_triage_with_cli(engine, report, cfg, web_research=shared_research)
                 result["ok"] = True
                 result["transport"] = "cli"
                 result.setdefault("auth", "oauth-login")
@@ -500,6 +529,10 @@ def synthesize_triage_ensemble(
 
     return {
         "work_order": report.work_order,
+        "specialist_agent": dev_spec.agent_name,
+        "underlying_os": dev_spec.underlying_os,
+        "detected_os_version": detected_versions,
+        "web_research": shared_research,
         "engines": results,
         "ok_engines": [r["engine"] for r in results if r.get("ok")],
         "all_engines_ok": bool(results) and all(r.get("ok") for r in results),

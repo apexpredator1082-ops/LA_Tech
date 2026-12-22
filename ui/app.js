@@ -468,6 +468,31 @@ async function runDiagnosis(targets) {
   }
 }
 
+function buildWebResearchNode(data) {
+  const wr = data.web_research;
+  const agentName = data.specialist_agent || 'LA-Tech-Specialist';
+  const osInfo = data.underlying_os ? ` · ${data.underlying_os}` : '';
+  const hits = (wr && Array.isArray(wr.results)) ? wr.results : [];
+  const links = hits.map((h) =>
+    el(
+      'div',
+      { style: 'font-size:0.78rem; margin-top:4px;' },
+      el('a', { href: safeHref(h.url), target: '_blank', rel: 'noopener noreferrer', style: 'color:var(--star-gold);' }, h.title || h.url),
+      h.snippet ? ` — ${h.snippet}` : ''
+    )
+  );
+  return el(
+    'div',
+    { className: 'ai-box' },
+    el('strong', null, `Specialist Agent: ${agentName}`),
+    osInfo,
+    wr && wr.query
+      ? el('div', { style: 'font-size:0.76rem; opacity:0.85; margin-top:4px;' }, `Live Web Research (${wr.source || 'web'}): "${wr.query}" — ${hits.length} source(s)`)
+      : null,
+    ...links
+  );
+}
+
 async function runAiSummary() {
   if (!currentReport) return;
   const slot = document.getElementById('aiSummarySlot');
@@ -485,7 +510,7 @@ async function runAiSummary() {
     return;
   }
   const querySuffix = aiChoice === 'ensemble' ? '' : '?engines=' + encodeURIComponent(aiChoice);
-  slot.replaceChildren(el('div', { className: 'ai-box' }, `Running analysis-only AI brief (${aiChoice})...`));
+  slot.replaceChildren(el('div', { className: 'ai-box' }, `Running specialist live web research & AI brief (${aiChoice})...`));
   try {
     const safeTicket = sanitizeId(currentReport.ticket_id);
     const res = await sameOriginFetch(`/api/tickets/${safeTicket}/ai-summary${querySuffix}`, { method: 'POST' });
@@ -494,6 +519,7 @@ async function runAiSummary() {
       slot.replaceChildren(el('div', { className: 'ai-box' }, `AI Summary unavailable: ${data.detail || 'error'}`));
       return;
     }
+    const researchNode = buildWebResearchNode(data);
     if (data.engines) {
       const panels = data.engines.map((entry) => {
         const head = entry.ok
@@ -502,6 +528,7 @@ async function runAiSummary() {
         return el('div', { className: 'ai-box' }, head, entry.ok ? `\n\n${entry.summary}` : '');
       });
       slot.replaceChildren(
+        researchNode,
         el(
           'div',
           { className: 'ai-box' },
@@ -512,6 +539,7 @@ async function runAiSummary() {
       );
     } else {
       slot.replaceChildren(
+        researchNode,
         el(
           'div',
           { className: 'ai-box' },

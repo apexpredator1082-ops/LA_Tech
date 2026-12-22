@@ -1,8 +1,9 @@
-# LA Tech conda environment — self-contained definition of the `la-tech` env.
+# LA Tech conda environment — strictly conda-forge (zero proprietary Anaconda defaults).
 # Create once:  conda env create -f diagnosis/environment.yml
 name: la-tech
 channels:
-  - defaults
+  - conda-forge
+  - nodefaults
 dependencies:
   - python=3.13
   - pip
@@ -10,15 +11,16 @@ dependencies:
       # Console & CLI
       - rich>=13.7
       - typer>=0.12
-      # Diagnostics
+      # Diagnostics & passive UART serial
       - psutil>=6.0
+      - pyserial>=3.5
       # Models, API server
       - pydantic>=2.7
       - fastapi>=0.115
       - uvicorn>=0.30
-      # HTTP (Ollama + Claude/Gemini/OpenAI REST engines)
+      # HTTP (Ollama + Claude/Gemini/OpenAI REST + live web research)
       - httpx>=0.27
-      # PostgreSQL work-order store
+      # PostgreSQL work-order store (port 5199)
       - psycopg[binary]>=3.2
       # Tests
-      - pytest>=8.0
+      - pytest>=9.0.3
