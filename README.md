@@ -10,11 +10,18 @@ Standalone, strictly **read-only** bench intake & diagnostic console for **iOS (
 
 ```bash
 git clone https://github.com/apexpredator1082-ops/LA_Tech.git
-cd LA_TECH
+cd LA_Tech
 ./install.sh
 ```
 
-`./install.sh` creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, runs `pytest`, and installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
+`./install.sh` is a full HITL-compliant shop-node bootstrap (prompts before any `sudo` step, or pass `--yes-sudo` to explicitly authorize):
+1. Installs all read-only bench hardware/USB diagnostic tools (`usbutils`, `libimobiledevice-utils`, `usbmuxd`, `android-tools-adb`, `android-tools-fastboot`, `smartmontools`, `gddrescue`, `dmidecode`, `screen`) and enables `usbmuxd`.
+2. Installs **Docker Engine + Docker Compose plugin** and **Docker Desktop for Linux** (for MCP Toolkit / MCP services).
+3. Creates/updates the `la-tech` conda env (or `.venv` fallback), installs Python dependencies, generates a strong `LA_TECH_PG_PASSWORD` in `.env`, and runs offline `pytest`.
+4. Starts the **Docker Compose** backend (`pg` on `:5199` + `ollama` on `:11434`; pass `--full-compose` to run `app` in Docker too — default keeps the bench UI native on `:9110` for zero-friction hot-plug USB/iOS/UART).
+5. Installs the **LA Tech Bench Diagnosis** launcher on your Cinnamon Desktop (`~/Desktop`) and application menu.
+
+Useful flags: `./install.sh --yes-sudo`, `--skip-docker`, `--skip-desktop`, `--skip-drivers`, `--full-compose`, `--lan`, `--render-systemd`.
 
 Then edit `.env` (gitignored) to add your AI keys (`OLLAMA_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` — or point `OLLAMA_BASE_URL` to a local Ollama instance), and **double-click `LA Tech Bench Diagnosis`** on your desktop — or launch from terminal:
 
