@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LA Tech // PS5Guys — Bench Sign In</title>
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>LA Tech <span class="brand-accent">//</span> PS5Guys Bench Diagnosis</h1>
+    <span class="pill">STRICT Read-Only</span>
+  </div>
+</header>
+
+<div style="max-width:420px; margin:64px auto; padding:0 16px;">
+  <div class="card">
+    <div class="section-title">
+      <span>Authorized Bench Sign In</span>
+    </div>
+    <p style="font-size:0.84rem; color:var(--muted); margin:0 0 16px;">
+      Shop credentials required to access work orders, diagnostic tools, and customer device logs.
+    </p>
+    <form id="loginForm" autocomplete="on">
+      <div style="margin-bottom:12px;">
+        <label class="field-label" for="usernameInput">Username</label>
+        <input id="usernameInput" name="username" type="text" autocomplete="username" required autofocus style="width:100%;" />
+      </div>
+      <div style="margin-bottom:16px;">
+        <label class="field-label" for="passwordInput">Password</label>
+        <input id="passwordInput" name="password" type="password" autocomplete="current-password" required style="width:100%;" />
+      </div>
+      <div id="loginError" style="color:var(--crit); font-size:0.84rem; font-weight:700; margin-bottom:12px; min-height:1.1em;"></div>
+      <button id="loginSubmitBtn" type="submit" class="btn btn-primary" style="width:100%;">Sign In to Bench Console</button>
+    </form>
+  </div>
+</div>
+
+<script src="/static/login.js"></script>
+</body>
+</html>

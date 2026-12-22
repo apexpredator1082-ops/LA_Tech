@@ -894,3 +894,51 @@ def test_ai_prompt_loads_only_selected_platform_agent_md() -> None:
     assert payload["symptom_note"] == "No HDMI output, white light stays on"
     assert list(payload["platform_playbooks"].keys()) == ["ps5"]
     assert "PlayStation 5" in payload["platform_playbooks"]["ps5"]
+
+
+def test_ui_login_gate_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When LA_TECH_UI_PASSWORD is set, / redirects to /login, /api/* returns 401, valid login sets HttpOnly cookie, and brute force hits 429."""
+    import diagnosis.ui.app as app_mod
+    from diagnosis.ui.auth import AuthConfig, LoginRateLimiter
+
+    test_cfg = AuthConfig(
+        ui_user="latech",
+        ui_password="test-bench-password",
+        bearer_token="",
+        session_secret=b"unit-test-secret-key-32bytes!!!!",
+    )
+    monkeypatch.setattr(app_mod, "AUTH_CONFIG", test_cfg)
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
+    monkeypatch.setattr(app_mod, "LOGIN_LIMITER", LoginRateLimiter(max_failures=3, window_seconds=300))
+
+    client = TestClient(app)
+
+    # Unauthenticated browser hits / -> 302 to /login
+    root_anon = client.get("/", follow_redirects=False)
+    assert root_anon.status_code == 302
+    assert root_anon.headers["location"] == "/login"
+
+    # Unauthenticated /api/tickets -> 401; /api/health stays open -> 200
+    assert client.get("/api/tickets").status_code == 401
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/login").status_code == 200
+
+    # Wrong password -> 401 (and after 3 failures -> 429 rate limited)
+    for _ in range(3):
+        bad = client.post("/api/auth/login", json={"username": "latech", "password": "wrong"})
+        assert bad.status_code == 401
+    locked = client.post("/api/auth/login", json={"username": "latech", "password": "test-bench-password"})
+    assert locked.status_code == 429
+
+    # Fresh limiter -> valid sign-in sets HttpOnly cookie and unlocks / + /api/tickets
+    monkeypatch.setattr(app_mod, "LOGIN_LIMITER", LoginRateLimiter(max_failures=5, window_seconds=300))
+    ok_login = client.post("/api/auth/login", json={"username": "latech", "password": "test-bench-password"})
+    assert ok_login.status_code == 200
+    assert "httponly" in ok_login.headers.get("set-cookie", "").lower()
+
+    assert client.get("/").status_code == 200
+    assert client.get("/api/tickets").status_code == 200
+
+    # Sign out clears cookie -> locked again
+    assert client.post("/api/auth/logout").status_code == 200
+    assert client.get("/api/tickets").status_code == 401

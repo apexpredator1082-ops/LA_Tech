@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import hmac
 import logging
-import os
 import shutil
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -33,18 +32,56 @@ from diagnosis.core.pipeline import (
 )
 from diagnosis.core.runner import run_triage
 from diagnosis.db import store as db_store
+from diagnosis.ui.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    AuthConfig,
+    LoginRateLimiter,
+    issue_session_token,
+    load_auth_config,
+    verify_credentials,
+    verify_session_token,
+)
 from diagnosis.ui.servers import build_placeholder_router
 
 UI_DIR = REPO_ROOT / "ui"
+AUTH_CONFIG: AuthConfig = load_auth_config()
+AUTH_TOKEN = AUTH_CONFIG.bearer_token
+LOGIN_LIMITER = LoginRateLimiter()
+
+_PUBLIC_PATHS = frozenset({
+    "/api/health",
+    "/login",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/static/styles.css",
+    "/static/login.js",
+})
 
 
-def _resolve_auth_token() -> str:
-    """Resolve the optional LAN bearer token from env, honoring .env loading."""
-    get_settings()  # loads .env into os.environ without overwriting real env vars
-    return os.environ.get("LA_TECH_AUTH_TOKEN", "").strip()
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "unknown"
 
 
-AUTH_TOKEN = _resolve_auth_token()
+def _is_https_request(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
+def _has_valid_bearer(request: Request, token: str) -> bool:
+    if not token:
+        return False
+    provided = ""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        provided = auth_header[7:].strip()
+    if not provided:
+        provided = request.query_params.get("token", "").strip()
+    return bool(provided and hmac.compare_digest(provided, token))
+
 
 app = FastAPI(
     title="LA Tech — Rapid Intake & Hardware/Software Diagnosis Console",
@@ -55,32 +92,40 @@ app = FastAPI(
 
 @app.middleware("http")
 async def auth_token_middleware(request: Request, call_next):
-    """Optional bearer-token gate for LAN-exposed deployments.
+    """Enforce username/password session cookie gate and/or bearer token auth.
 
-    Inactive when LA_TECH_AUTH_TOKEN is unset/blank (localhost bench default).
-    When set, every /api/* request (except /api/health) must present
-    `Authorization: Bearer <token>` or `?token=<token>`; the UI page itself
-    loads so the browser can prompt for the token and attach it from then on.
+    - When LA_TECH_UI_PASSWORD is set, EVERY webpage and API route (except /login,
+      /api/auth/*, /api/health, and login assets) requires either a signed HttpOnly
+      session cookie or a valid LA_TECH_AUTH_TOKEN bearer token. Unauthenticated
+      browser requests redirect (302) to /login; API requests return 401.
+    - When only LA_TECH_AUTH_TOKEN is set, /api/* requires the bearer token.
+    - When neither is set (localhost dev), requests pass through.
     """
-    token = AUTH_TOKEN
-    if not token:
+    cfg = AUTH_CONFIG
+    bearer = AUTH_TOKEN or cfg.bearer_token
+    if not cfg.login_enabled and not bearer:
         return await call_next(request)
+
     path = request.url.path
-    if request.method in ("GET", "HEAD") and not path.startswith("/api"):
-        return await call_next(request)  # UI shell + static assets load unauthenticated
-    if path == "/api/health":
-        return await call_next(request)  # liveness probe stays open
-    provided = ""
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        provided = auth_header[7:].strip()
-    if not provided:
-        provided = request.query_params.get("token", "").strip()
-    if provided and hmac.compare_digest(provided, token):
+    if path in _PUBLIC_PATHS:
         return await call_next(request)
+
+    if _has_valid_bearer(request, bearer):
+        return await call_next(request)
+
+    session_cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if cfg.login_enabled and verify_session_token(session_cookie, cfg):
+        return await call_next(request)
+
+    if not cfg.login_enabled and request.method in ("GET", "HEAD") and not path.startswith("/api"):
+        return await call_next(request)
+
+    if not path.startswith("/api"):
+        return RedirectResponse(url="/login", status_code=302)
+
     return JSONResponse(
         status_code=401,
-        content={"detail": "Unauthorized: valid LA_TECH_AUTH_TOKEN required (Authorization: Bearer <token> or ?token=)."},
+        content={"detail": "Unauthorized: sign in at /login or pass a valid LA_TECH_AUTH_TOKEN."},
         headers={"WWW-Authenticate": "Bearer"},
     )
 
@@ -322,6 +367,63 @@ def api_manuals_local_file(filename: str) -> FileResponse:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return FileResponse(path)
+
+
+class LoginRequest(BaseModel):
+    """Bench sign-in credentials posted to /api/auth/login."""
+
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page() -> HTMLResponse:
+    """Serve the LA Tech // PS5Guys sign-in gate page."""
+    login_path = UI_DIR / "login.html"
+    if not login_path.exists():
+        raise HTTPException(status_code=500, detail="Login page asset missing: ui/login.html not found.")
+    return HTMLResponse(content=login_path.read_text(encoding="utf-8"))
+
+
+@app.post("/api/auth/login")
+def api_auth_login(req: LoginRequest, request: Request) -> JSONResponse:
+    """Validate shop username/password and issue a signed HttpOnly session cookie."""
+    cfg = AUTH_CONFIG
+    if not cfg.login_enabled:
+        return JSONResponse(content={"ok": True, "user": cfg.ui_user, "auth_mode": "open"})
+
+    ip = _client_ip(request)
+    if LOGIN_LIMITER.is_blocked(ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed login attempts. Wait 5 minutes before retrying.",
+        )
+
+    if not verify_credentials(req.username, req.password, cfg):
+        LOGIN_LIMITER.record_failure(ip)
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    LOGIN_LIMITER.clear(ip)
+    token = issue_session_token(cfg.ui_user, cfg.session_secret)
+    resp = JSONResponse(content={"ok": True, "user": cfg.ui_user})
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout() -> JSONResponse:
+    """Clear the signed session cookie."""
+    resp = JSONResponse(content={"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
 
 
 @app.get("/", response_class=HTMLResponse)

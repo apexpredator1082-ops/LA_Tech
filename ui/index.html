@@ -13,7 +13,10 @@
     <span class="pill">STRICT Read-Only</span>
     <span id="ollamaPill" class="pill pill-dark">Ollama: checking...</span>
   </div>
-  <div id="toolStrip" class="tool-strip"></div>
+  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+    <div id="toolStrip" class="tool-strip"></div>
+    <button id="logoutBtn" type="button" class="btn btn-sm" onclick="logoutSession()">Sign Out</button>
+  </div>
 </header>
 
 <div class="layout">

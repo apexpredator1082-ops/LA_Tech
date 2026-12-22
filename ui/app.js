@@ -698,10 +698,19 @@ async function openIfixitGuide(guideId) {
   }
 }
 
+async function logoutSession() {
+  try {
+    await sameOriginFetch('/api/auth/logout', { method: 'POST' });
+  } finally {
+    window.location.assign('/login');
+  }
+}
+
 Object.assign(window, {
   appendSymptom,
   fillTempWorkOrder,
   lockWorkOrder,
+  logoutSession,
   resetWorkOrder,
   runDiagnosis,
   searchManuals,
