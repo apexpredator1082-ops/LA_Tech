@@ -287,7 +287,7 @@ def synthesize_triage_with_cli(
         stdin=subprocess.DEVNULL,
     )
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    auth_failure = _cli_auth_failure(proc.stdout)
+    auth_failure = _cli_auth_failure(proc.stdout) or _cli_auth_failure(proc.stderr)
     if auth_failure:
         raise RuntimeError(
             f"{spec['label']} is not authenticated (exit {proc.returncode}, marker: '{auth_failure}'). Run '{proc.args[0]} login' / set its API key."

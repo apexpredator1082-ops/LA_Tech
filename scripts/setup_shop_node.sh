@@ -8,7 +8,7 @@ CONDA_ENV_NAME="la-tech"
 VENV_DIR="${REPO_ROOT}/.venv"
 RENDER_SYSTEMD=false
 BIND_HOST="${LA_TECH_HOST:-127.0.0.1}"
-BIND_PORT="${LA_TECH_PORT:-8765}"
+BIND_PORT="${LA_TECH_PORT:-8770}"
 
 for arg in "$@"; do
   case "$arg" in

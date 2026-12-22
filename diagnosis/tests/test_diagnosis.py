@@ -698,3 +698,143 @@ def test_steam_and_xbox_triage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         ])
         xbox2 = {c.name: c for c in run_xbox_triage(audit)}
     assert xbox2["xbox_controllers"].status == Severity.OK and "1" in xbox2["xbox_controllers"].summary
+
+
+def test_fastboot_unlock_patterns_blocked() -> None:
+    """AGENT.md Prohibited Maneuvers: multi-token unlock/flash patterns are caught (regression #1)."""
+    blocked = [
+        ["fastboot", "oem", "unlock"],
+        ["fastboot", "flashing", "unlock"],
+        ["fastboot", "flashing", "unlock_critical"],
+        ["adb", "shell", "reboot", "bootloader"],
+        ["adb", "install", "-r", "/tmp/app.apk"],
+        ["dd", "bs=1M", "if=/dev/zero", "of=/dev/sda"],
+        ["wipefs", "-a", "/dev/sdb"],
+    ]
+    for cmd in blocked:
+        with pytest.raises(SafetyViolationError):
+            validate_readonly_command(cmd)
+
+    # Word-boundary precision: benign args containing forbidden substrings must pass
+    allowed = [
+        ["lsblk", "-J", "-o", "NAME,PATH,SIZE,TYPE,TRAN,MODEL,SERIAL"],
+        ["smartctl", "--info", "/dev/sda"],
+        ["dmesg", "--level=err,crit,alert,emerg"],
+        ["df", "-kP"],
+        ["system_profiler", "SPHardwareDataType"],
+        ["adb", "devices", "-l"],
+        ["python3", "--version"],
+    ]
+    for cmd in allowed:
+        validate_readonly_command(cmd)  # must not raise
+
+
+def test_run_readonly_survives_non_utf8_output(tmp_path: Path) -> None:
+    """A tool emitting non-UTF-8 bytes must not crash the triage run (regression #3)."""
+    import subprocess as sp
+
+    audit = AuditLogger("test-utf8", logs_dir=tmp_path)
+    # 0xFF byte is invalid UTF-8; with errors="replace" this decodes instead of raising
+    proc = sp.run(["printf", "\\xff\\xfe\\x80bad-bytes"], capture_output=True)
+    assert proc.returncode == 0  # sanity: the bytes really are non-UTF-8
+
+    res = run_readonly(["printf", "\\xff\\xfe\\x80bad-bytes"], audit=audit, category="test")
+    assert res.exit_code == 0
+    assert "\\ufffd" in res.stdout or "bad-bytes" in res.stdout  # replacement char applied
+
+
+def test_platform_module_crash_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One crashed platform module becomes a critical check, never a dead report (regression runner)."""
+    def boom(_audit: AuditLogger) -> list:
+        raise RuntimeError("simulated platform crash")
+
+    # runner imports names directly, so patch its namespace, not diagnosis.pc.triage
+    monkeypatch.setattr("diagnosis.core.runner.run_pc_triage", boom)
+    report = run_triage(targets=["pc"], ticket_id="crash-iso", logs_dir=tmp_path)
+    pc_checks = [c for c in report.checks if c.category == "pc"]
+    assert len(pc_checks) == 1
+    assert pc_checks[0].status == Severity.CRITICAL
+    assert "simulated platform crash" in pc_checks[0].summary
+
+    # Multi-target run: a crash in one platform must not kill the others
+    monkeypatch.setattr("diagnosis.core.runner.run_ps5_triage", boom)
+    report2 = run_triage(targets=["ps5", "macos"], ticket_id="crash-iso-2", logs_dir=tmp_path / "l2")
+    ps5_checks = [c for c in report2.checks if c.category == "ps5"]
+    macos_checks = [c for c in report2.checks if c.category == "macos"]
+    assert len(ps5_checks) == 1 and ps5_checks[0].status == Severity.CRITICAL
+    # macos module still ran and produced real (non-crash) checks alongside the crashed one
+    assert len(macos_checks) >= 1
+    assert all(c.status != Severity.CRITICAL or "crashed" in c.summary for c in macos_checks)
+
+
+def test_recompute_status_idempotent() -> None:
+    """Calling recompute_status twice must not duplicate halt reasons."""
+    from diagnosis.core.models import DiagnosticCheck, TriageReport
+
+    report = TriageReport(work_order="WO-IDEM", ticket_id="WO-IDEM", categories=["pc"], audit_log_path="")
+    report.checks.append(
+        DiagnosticCheck(
+            name="io_error",
+            category="data_recovery",
+            check_type="safety",
+            status=Severity.HALT,
+            summary="I/O error on source media",
+        )
+    )
+    report.recompute_status()
+    first_pass = list(report.halt_reasons)
+    assert report.overall_status == Severity.HALT and len(first_pass) == 1
+    report.recompute_status()
+    assert report.halt_reasons == first_pass  # unchanged
+
+
+def test_auth_token_middleware(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """LAN bearer-token gate: unset = open (bench default); set = /api/* gated, UI + health open."""
+    import diagnosis.ui.app as app_mod
+
+    monkeypatch.setattr("diagnosis.ui.app.DEFAULT_LOGS_DIR", tmp_path)
+
+    # Mode 1: no token configured — everything open.
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "")
+    client = TestClient(app_mod.app)
+    assert client.get("/api/health").status_code == 200
+    assert client.post("/api/work-orders/resolve", json={"input": "WO-AUTH-1"}).status_code == 200
+
+    # Mode 2: token configured — APIs gated, UI shell + health stay reachable.
+    monkeypatch.setattr(app_mod, "AUTH_TOKEN", "shop-secret-token")
+    client2 = TestClient(app_mod.app)
+    assert client2.post("/api/work-orders/resolve", json={"input": "WO-AUTH-1"}).status_code == 401
+    assert client2.get("/api/tickets").status_code == 401
+    assert client2.get("/api/health").status_code == 200  # liveness stays open
+    assert client2.get("/").status_code == 200  # UI shell loads so browser can prompt
+
+    # Wrong token rejected, correct token accepted (header and query forms).
+    bad = client2.post(
+        "/api/work-orders/resolve",
+        json={"input": "WO-AUTH-1"},
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert bad.status_code == 401
+    ok_header = client2.post(
+        "/api/work-orders/resolve",
+        json={"input": "WO-AUTH-1"},
+        headers={"Authorization": "Bearer shop-secret-token"},
+    )
+    assert ok_header.status_code == 200
+    ok_query = client2.get("/api/tickets?token=shop-secret-token")
+    assert ok_query.status_code == 200
+
+
+def test_db_file_permissions_restricted(tmp_path: Path) -> None:
+    """SQLite store restricts customer PII file perms to owner-only (0600)."""
+    import os
+
+    import stat as stat_mod
+
+    from diagnosis.db.store import get_db
+
+    logs_dir = tmp_path / "logs"
+    db = get_db(logs_dir)
+    db.save_triage_report.__self__.db_path  # touch to ensure file exists
+    mode = stat_mod.S_IMODE(os.stat(db.db_path).st_mode)
+    assert mode == 0o600

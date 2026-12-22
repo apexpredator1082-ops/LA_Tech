@@ -15,12 +15,12 @@ cd LA_TECH
 Then edit `.env` (gitignored) to add your `OLLAMA_API_KEY` (or point `OLLAMA_BASE_URL` to a local Ollama instance), and **double-click `LA Tech Bench Diagnosis`** on your desktop — or launch from terminal:
 
 ```bash
-./diagnosis/la-diag serve --host 127.0.0.1 --port 8765
+./diagnosis/la-diag serve --host 127.0.0.1 --port 8770
 # Or expose on shop LAN:
-./diagnosis/la-diag serve --host 0.0.0.0 --port 8765
+./diagnosis/la-diag serve --host 0.0.0.0 --port 8770
 ```
 
-Open `http://127.0.0.1:8765` in any browser on the bench.
+Open `http://127.0.0.1:8770` in any browser on the bench.
 
 ### Optional `systemd` Boot Service (HITL)
 ```bash

@@ -112,11 +112,16 @@ def parse_work_order_input(raw_input: str) -> tuple[str, str | None]:
 def resolve_work_order_session(
     raw_input: str,
     logs_dir: Path = DEFAULT_LOGS_DIR,
+    adapter: PipelineAdapterPlaceholder | None = None,
 ) -> WorkOrderSession:
-    """Parse a work-order input and inspect local history + pipeline adapter."""
+    """Parse a work-order input and inspect local history + pipeline adapter.
+
+    `adapter` lets a wired company-pipeline connector be injected without editing
+    the resolver; defaults to the local placeholder (no external network I/O).
+    """
     wo, qr_payload = parse_work_order_input(raw_input)
     ticket_id = sanitize_ticket_id(wo)
-    ref = PipelineAdapterPlaceholder().lookup_work_order(wo, qr_payload=qr_payload)
+    ref = (adapter or PipelineAdapterPlaceholder()).lookup_work_order(wo, qr_payload=qr_payload)
     prior_report = read_saved_report(ticket_id, logs_dir=logs_dir)
     audit_entries = read_audit_entries(ticket_id, logs_dir=logs_dir)
 

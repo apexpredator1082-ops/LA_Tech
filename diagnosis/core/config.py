@@ -72,11 +72,11 @@ def get_settings(env_path: Path = DEFAULT_ENV_PATH) -> Settings:
     manuals_dir = DIAGNOSIS_ROOT / "manuals"
     manuals_cache_dir = logs_dir / "manuals_cache"
 
-    port_raw = os.environ.get("LA_TECH_PORT", "8765").strip()
+    port_raw = os.environ.get("LA_TECH_PORT", "8770").strip()
     try:
         port = int(port_raw)
     except ValueError:
-        port = 8765
+        port = 8770
 
     timeout_raw = os.environ.get("OLLAMA_TIMEOUT_SECONDS", "25").strip()
     try:

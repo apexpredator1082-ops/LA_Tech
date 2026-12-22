@@ -2,11 +2,11 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "LA Tech: Run FastAPI Bench Console (:8765)",
+      "name": "LA Tech: Run FastAPI Bench Console (:8770)",
       "type": "debugpy",
       "request": "launch",
       "module": "diagnosis.cli",
-      "args": ["serve", "--host", "127.0.0.1", "--port", "8765"],
+      "args": ["serve", "--host", "127.0.0.1", "--port", "8770"],
       "cwd": "${workspaceFolder}",
       "env": {
         "PYTHONPATH": "${workspaceFolder}"

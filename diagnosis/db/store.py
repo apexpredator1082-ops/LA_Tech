@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -34,6 +35,15 @@ class DiagnosisDB:
         ddl = SCHEMA_PATH.read_text(encoding="utf-8")
         with self._lock, self._connect() as conn:
             conn.executescript(ddl)
+        # Customer PII (symptom notes, serials) lives here; restrict to owner on multi-user hosts.
+        try:
+            os.chmod(self.db_path, 0o600)
+            for suffix in ("-wal", "-shm"):
+                side = Path(str(self.db_path) + suffix)
+                if side.exists():
+                    os.chmod(side, 0o600)
+        except OSError:
+            pass
 
     def save_triage_report(self, report: TriageReport) -> int:
         """Upsert work_order and insert triage_run + diagnostic_checks. Returns run_id."""
@@ -192,7 +202,20 @@ class DiagnosisDB:
         }
 
 
+_DB_CACHE: dict[Path, "DiagnosisDB"] = {}
+_DB_CACHE_LOCK = threading.Lock()
+
+
 def get_db(logs_dir: Path | None = None) -> DiagnosisDB:
-    """Return a DiagnosisDB instance stored in the active logs directory."""
-    base = Path(logs_dir) if logs_dir is not None else DEFAULT_LOGS_DIR
-    return DiagnosisDB(base / "la_tech.db")
+    """Return a cached DiagnosisDB instance stored in the active logs directory.
+
+    One instance per resolved db_path (schema init runs once per database, not per call).
+    """
+    base = Path(logs_dir).resolve() if logs_dir is not None else DEFAULT_LOGS_DIR
+    db_path = base / "la_tech.db"
+    with _DB_CACHE_LOCK:
+        existing = _DB_CACHE.get(db_path)
+        if existing is None:
+            existing = DiagnosisDB(db_path)
+            _DB_CACHE[db_path] = existing
+        return existing

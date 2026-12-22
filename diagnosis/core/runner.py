@@ -164,11 +164,27 @@ def run_triage(
             )
         return []
 
+    def _run_one_isolated(target: str) -> list[DiagnosticCheck]:
+        """Platform isolation — one crashed module becomes a critical check, never a dead report."""
+        try:
+            return _run_one(target)
+        except Exception as exc:
+            return [
+                DiagnosticCheck(
+                    name=f"{target} platform module",
+                    category=target,
+                    check_type="hardware",
+                    status=Severity.CRITICAL,
+                    summary=f"Platform triage module crashed: {type(exc).__name__}: {exc}",
+                    recommendation="Re-run this platform individually; inspect logs/ for the failing command.",
+                )
+            ]
+
     if len(ordered_targets) == 1:
-        report.checks.extend(_run_one(ordered_targets[0]))
+        report.checks.extend(_run_one_isolated(ordered_targets[0]))
     else:
         with ThreadPoolExecutor(max_workers=len(ordered_targets)) as pool:
-            futures = [(target, pool.submit(_run_one, target)) for target in ordered_targets]
+            futures = [(target, pool.submit(_run_one_isolated, target)) for target in ordered_targets]
             for _, fut in futures:
                 report.checks.extend(fut.result())
 
@@ -188,8 +204,15 @@ def run_triage(
         from diagnosis.db.store import get_db
 
         get_db(effective_logs_dir).save_triage_report(report)
-    except Exception:
-        pass
+    except Exception as exc:
+        audit.record(
+            AuditEntry(
+                ticket_id=audit.ticket_id,
+                category="pipeline",
+                action="db_save_failed",
+                note=f"SQLite save failed ({type(exc).__name__}: {exc}); JSONL audit + report file remain authoritative.",
+            )
+        )
     return report
 
 

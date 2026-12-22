@@ -2,9 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "LA Tech: Start FastAPI Bench Console (:8765)",
+      "label": "LA Tech: Start FastAPI Bench Console (:8770)",
       "type": "shell",
-      "command": "${workspaceFolder}/diagnosis/la-diag serve --host 127.0.0.1 --port 8765",
+      "command": "${workspaceFolder}/diagnosis/la-diag serve --host 127.0.0.1 --port 8770",
       "isBackground": true,
       "problemMatcher": [],
       "group": "build"

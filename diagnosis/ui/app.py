@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
+import os
+import secrets
 import shutil
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -32,11 +35,54 @@ from diagnosis.ui.servers import build_placeholder_router
 
 UI_DIR = REPO_ROOT / "ui"
 
+
+def _resolve_auth_token() -> str:
+    """Resolve the optional LAN bearer token from env, honoring .env loading."""
+    get_settings()  # loads .env into os.environ without overwriting real env vars
+    return os.environ.get("LA_TECH_AUTH_TOKEN", "").strip()
+
+
+AUTH_TOKEN = _resolve_auth_token()
+
 app = FastAPI(
     title="LA Tech — Rapid Intake & Hardware/Software Diagnosis Console",
     description="Read-only iOS, macOS, Android, Samsung, PC, PS5, PS4, Xbox, Switch, Steam Deck, Quest VR, and Data Recovery bench console.",
     version="0.3.0",
 )
+
+
+@app.middleware("http")
+async def auth_token_middleware(request: Request, call_next):
+    """Optional bearer-token gate for LAN-exposed deployments.
+
+    Inactive when LA_TECH_AUTH_TOKEN is unset/blank (localhost bench default).
+    When set, every /api/* request (except /api/health) must present
+    `Authorization: Bearer <token>` or `?token=<token>`; the UI page itself
+    loads so the browser can prompt for the token and attach it from then on.
+    """
+    token = AUTH_TOKEN
+    if not token:
+        return await call_next(request)
+    path = request.url.path
+    if request.method in ("GET", "HEAD") and not path.startswith("/api"):
+        return await call_next(request)  # UI shell + static assets load unauthenticated
+    if path == "/api/health":
+        return await call_next(request)  # liveness probe stays open
+    provided = ""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        provided = auth_header[7:].strip()
+    if not provided:
+        provided = request.query_params.get("token", "").strip()
+    if provided and hmac.compare_digest(provided, token):
+        return await call_next(request)
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Unauthorized: valid LA_TECH_AUTH_TOKEN required (Authorization: Bearer <token> or ?token=)."},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 app.include_router(build_placeholder_router())
 if UI_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")

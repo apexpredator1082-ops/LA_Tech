@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -67,6 +68,16 @@ IO_ERROR_MARKERS: tuple[str, ...] = (
     "no such device",
 )
 
+# Word-boundary matcher for FORBIDDEN_TOKENS — enforced in validate_readonly_command so
+# multi-token destructive patterns (`fastboot oem unlock`, `flashing unlock`) are caught
+# even when each individual token is not a standalone adb/fastboot subcommand.
+# Longest-first alternation keeps matched markers precise ("oem unlock", not "unlock").
+# Trailing boundary excludes only [a-z0-9-]: underscore counts as a boundary so
+# `fastboot flashing unlock_critical` still matches the `flashing unlock` token.
+_FORBIDDEN_TOKEN_RE = re.compile(
+    r"(?<![\w-])(" + "|".join(re.escape(t) for t in sorted(FORBIDDEN_TOKENS, key=len, reverse=True)) + r")(?![a-z0-9-])"
+)
+
 MIN_RECOVERY_SPACE_FACTOR = 1.5
 
 
@@ -105,6 +116,15 @@ def validate_readonly_command(cmd: list[str]) -> None:
             raise SafetyViolationError(f"Prohibited write option '{arg}' blocked by AGENT.md.")
         if binary in {"adb", "fastboot"} and arg_lower in {"flash", "erase", "format", "push", "rm", "reboot"}:
             raise SafetyViolationError(f"Prohibited {binary} subcommand '{arg}' blocked in read-only mode.")
+
+    # Multi-token destructive patterns (AGENT.md Prohibited Maneuvers):
+    # catches `fastboot oem unlock`, `flashing unlock`, `-o rw` variants not matched above,
+    # and any word-boundary occurrence of FORBIDDEN_TOKENS anywhere in the joined command.
+    token_match = _FORBIDDEN_TOKEN_RE.search(joined_lower)
+    if token_match:
+        raise SafetyViolationError(
+            f"Prohibited pattern '{token_match.group(1)}' blocked by AGENT.md Zero-Destruction Mandate."
+        )
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -174,6 +194,8 @@ def run_readonly(
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",  # degraded drives / dmesg can emit non-UTF-8 bytes
         timeout=timeout,
         check=False,
     )

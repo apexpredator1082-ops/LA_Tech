@@ -89,7 +89,9 @@ class TriageReport(BaseModel):
     report_path: str | None = None
 
     def recompute_status(self) -> None:
-        """Compute overall_status and collect halt_reasons from checks."""
+        """Compute overall_status and collect halt_reasons from checks (idempotent)."""
+        if self.overall_status == Severity.HALT and self.halt_reasons:
+            return  # already computed — re-running would duplicate halt reasons
         if self.halt_reasons:
             self.overall_status = Severity.HALT
             return
