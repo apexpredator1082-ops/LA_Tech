@@ -15,6 +15,7 @@ from diagnosis.core.pipeline import PipelineAdapterPlaceholder, parse_work_order
 from diagnosis.data_recovery.triage import run_recovery_preflight
 from diagnosis.macos.triage import run_macos_triage
 from diagnosis.pc.triage import run_pc_triage
+from diagnosis.ps4.triage import run_ps4_triage
 from diagnosis.ps5.triage import run_ps5_triage
 from diagnosis.quest.triage import run_quest_triage
 from diagnosis.samsung.triage import run_samsung_triage
@@ -22,7 +23,7 @@ from diagnosis.steam.triage import run_steam_triage
 from diagnosis.switch.triage import run_switch_triage
 from diagnosis.xbox.triage import run_xbox_triage
 
-VALID_TARGETS: tuple[str, ...] = ("apple", "macos", "android", "samsung", "pc", "ps5", "switch", "quest", "steam", "xbox", "data_recovery")
+VALID_TARGETS: tuple[str, ...] = ("apple", "macos", "android", "samsung", "pc", "ps5", "ps4", "switch", "quest", "steam", "xbox", "data_recovery")
 TARGET_ALIASES: dict[str, str] = {
     "ios": "apple",
     "iphone": "apple",
@@ -33,10 +34,13 @@ TARGET_ALIASES: dict[str, str] = {
     "knox": "samsung",
     "console": "ps5",
     "playstation": "ps5",
+    "ps4pro": "ps4",
+    "ps4slim": "ps4",
     "nintendo": "switch",
     "joycon": "switch",
     "quest": "quest",
     "oculus": "quest",
+    "occulus": "quest",
     "vr": "quest",
     "valve": "steam",
     "deck": "steam",
@@ -137,6 +141,8 @@ def run_triage(
             return run_pc_triage(audit)
         if target == "ps5":
             return run_ps5_triage(audit)
+        if target == "ps4":
+            return run_ps4_triage(audit)
         if target == "switch":
             return run_switch_triage(audit)
         if target == "quest":

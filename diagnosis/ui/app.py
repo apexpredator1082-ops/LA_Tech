@@ -519,13 +519,37 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <div class="t-name">Android</div>
           <div class="t-desc">Batched ADB, thermals, /data, crashlog</div>
         </button>
+        <button class="target-btn" onclick="runDiagnosis(['samsung'], this)">
+          <div class="t-name">Samsung (Galaxy)</div>
+          <div class="t-desc">Galaxy ADB, Knox, Download/Odin state</div>
+        </button>
         <button class="target-btn" onclick="runDiagnosis(['pc'], this)">
           <div class="t-name">PC (Linux / Win)</div>
           <div class="t-desc">CPU, RAM, thermals, lsblk, lsusb</div>
         </button>
         <button class="target-btn" onclick="runDiagnosis(['ps5'], this)">
-          <div class="t-name">PS5 / Console</div>
+          <div class="t-name">PS5</div>
           <div class="t-desc">UART adapter, USB bus, Orbis triage</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['ps4'], this)">
+          <div class="t-name">PS4 (Slim / Pro)</div>
+          <div class="t-desc">Syscon UART, 2.5&quot; SATA, Sony USB</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['xbox'], this)">
+          <div class="t-name">Xbox (One / Series)</div>
+          <div class="t-desc">USB endpoints, storage dock, manuals</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['switch'], this)">
+          <div class="t-name">Nintendo Switch</div>
+          <div class="t-desc">RCM / USB-C / Joy-Con / SD triage</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['steam'], this)">
+          <div class="t-name">Steam Deck</div>
+          <div class="t-desc">SteamOS / Valve USB / NVMe &amp; thermals</div>
+        </button>
+        <button class="target-btn" onclick="runDiagnosis(['quest'], this)">
+          <div class="t-name">Oculus / Meta Quest VR</div>
+          <div class="t-desc">ADB VR telemetry, battery, storage</div>
         </button>
         <button class="target-btn" onclick="runDiagnosis(['data_recovery'], this)">
           <div class="t-name">Data Recovery</div>
