@@ -5,17 +5,21 @@ hardware, plus architectural notes for Phase 2.
 
 ---
 
-## 1. Day-1 Shop Bench Setup (Linux Node — `100.110.82.91`)
+## 1. Day-1 Shop Bench Setup
 
 1. Clone the repo and place the master `latech.env` from Google Drive at the
    repo root as `.env` (gitignored, never commit).
-2. Run the interactive bench installer (installs Linux USB/iOS/Android/SMART
-   drivers, Docker Engine + Compose, Tailscale, `uv`/`conda-forge` Python env,
-   and MCP config):
-   ```bash
-   ./install.sh
-   ```
-3. Confirm host `usbmuxd` is active for iOS USB sessions:
+2. Run the one-command installer for your bench OS (both enforce a **single
+   unified Docker Desktop instance** with zero duplicate-daemon conflicts):
+   - **Linux bench (`100.110.82.91`):**
+     ```bash
+     ./install.sh
+     ```
+   - **Apple / MacBook bench (Xcode + Apple Configurator + Homebrew + Docker Desktop):**
+     ```bash
+     ./install.apple.sh
+     ```
+3. On Linux, confirm host `usbmuxd` is active for iOS USB sessions:
    ```bash
    sudo systemctl enable --now usbmuxd
    ```
